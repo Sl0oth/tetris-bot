@@ -1,0 +1,5 @@
+# debug browser profile (cookies, logins) and screenshots
+brave-bot-profile/
+shots/
+__pycache__/
+*.log
