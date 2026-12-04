@@ -130,7 +130,7 @@
       if (key === 'soft') descend(by);
       else add({ rot,bx,by }, key === 'left' || key === 'right' ? 1 : 1.35);
     }
-    const soft = hardStreak >= 2 || (deliberate && Math.random() < .22);
+    const soft = deliberate && (hardStreak >= 2 || Math.random() < .22);
     if (soft) descend(move.by);
     total += soft ? 1 : 2;
     for (const step of steps) step.at /= total;

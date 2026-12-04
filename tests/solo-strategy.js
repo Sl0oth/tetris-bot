@@ -44,7 +44,9 @@ function measure(bot) {
     }
   }
   console.log(bot + '% bot: ' + added + ' new holes in 800 pieces; clears by size: ' + clears.slice(1));
-  assert.ok(clears[1] && clears[2] && clears[3]);
+  // Doubles are routine, triples and Tetrises both come up, and singles
+  // (mostly digging out deliberate holes) stay the minority.
+  assert.ok(clears[2] > clears[1] && clears[3] && clears[4]);
   return added;
 }
 
@@ -55,10 +57,13 @@ const p = newPlayer('Solo', 123), planner = createPlanner();
 // Even a mixed-mode planner with a deliberate mistake due must immediately
 // use the strongest move when the slider is dragged down to 0% human.
 for (let n = 0; n < 20; n++) planner.locked(0, 0);
-for (const bot of [90, 100]) {
-  const args = [p.board, p.cur, p.hold, p.queue, true, null];
-  assert.deepEqual(planner.choose(...args, bot), bestMove(...args));
-}
+const args = [p.board, p.cur, p.hold, p.queue, true, null];
+assert.deepEqual(planner.choose(...args, 90), bestMove(...args));
+assert.deepEqual(planner.choose(...args, 100), bestMove(...args, 0, false, 'tetris'));
+// Tetris focus still takes a sure perfect clear. Instant is Tetris only:
+// it never burns a single on a clean stack, even for a perfect clear.
 p.board[19] = ['G','G','G',0,0,0,0,'G','G','G'];
-const finish = planner.choose(p.board, 'I', null, [], false, null, 100);
+const finish = planner.choose(p.board, 'I', null, [], false, null, 90);
 assert.ok(finish.board.every(row => row.every(cell => !cell)));
+const instant = planner.choose(p.board, 'I', null, [], false, null, 100);
+assert.equal(instant.lines, 0);

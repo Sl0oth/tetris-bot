@@ -65,7 +65,8 @@ function run(pieces, seed) {
   const r = { pieces: 0, quads: 0, burnEvents: 0, burnLines: 0, topouts: 0, maxHeight: 0, holeMoves: 0, tspins: 0, tucks: 0, garbageRows: 0, ms: 0 };
   for (let i = 0; i < pieces; i++) {
     const t0 = process.hrtime.bigint();
-    const m = bot.bestMove(board, cur, hold, queue);
+    // Instant's Tetris-only search; PC=1 adds the perfect-clear hunt.
+    const m = bot.bestMove(board, cur, hold, queue, true, null, 0, false, process.env.PC ? null : 'tetris');
     r.ms += Number(process.hrtime.bigint() - t0) / 1e6;
     if (!m) { r.topouts++; board = empty(); continue; }
     const hb = holes(board);
