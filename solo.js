@@ -65,20 +65,20 @@
     for (const [dx,dy] of SHAPES[piece][pose.rot]) cell(pose.bx+dx,pose.by+dy,colors[piece]);
   }
   function showPace() {
-    const bot = slider.valueAsNumber;
+    const bot = 100 - slider.valueAsNumber;
     pace.textContent = paceLabel(bot);
     document.querySelector('#strategy').textContent = strategyLabel(bot);
     slider.setAttribute('aria-valuetext', pace.textContent);
   }
   try {
     const value = localStorage.getItem('solo.humanness');
-    if (value !== null && Number.isFinite(Number(value))) slider.value = value;
+    if (value !== null && Number.isFinite(Number(value))) slider.valueAsNumber = 100 - Number(value);
   } catch {}
   slider.oninput = () => {
     // Replan from the visible pose when switching styles mid-piece.
     turn = null;
     showPace();
-    try { localStorage.setItem('solo.humanness', slider.value); } catch {}
+    try { localStorage.setItem('solo.humanness', String(100 - slider.valueAsNumber)); } catch {}
   };
 
   // Descend in a provisional lane only if the same scored landing, including
@@ -109,11 +109,11 @@
     return { staged:start, path:move.path };
   }
   function plan(now) {
-    const bot = slider.valueAsNumber;
+    const bot = 100 - slider.valueAsNumber;
     const move = planner.choose(board, piece, hold, queue, !held, pose, bot);
     if (!move) { over = true; report(); return; }
     if (move.useHold) swap();
-    const deliberate = slider.valueAsNumber < 100;
+    const deliberate = bot < 100;
     const doubt = deliberate && pieces >= nextDoubt && !move.lines && board.slice(0,10).every(r => r.every(v => !v));
     const { staged, path } = deliberate ? stage(move, doubt) : { staged:pose, path:move.path };
     const steps = [];
@@ -140,7 +140,7 @@
     if (!over && !human) {
       if (!turn) plan(now);
       if (turn) {
-        const ms = moveTime(slider.valueAsNumber);
+        const ms = moveTime(turn.bot);
         turn.progress += ms ? Math.min(80, now-turn.last)/ms : 1;
         turn.last = now;
         while (turn.i < turn.steps.length && turn.steps[turn.i].at <= turn.progress) pose = turn.steps[turn.i++].p;

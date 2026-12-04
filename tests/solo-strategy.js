@@ -52,6 +52,9 @@ const low = measure(0), mid = measure(50), near = measure(89);
 assert.ok(low > mid && mid > near);
 assert.ok(800 / mid >= 16 && 800 / mid <= 24, 'Midpoint hole frequency');
 const p = newPlayer('Solo', 123), planner = createPlanner();
+// Even a mixed-mode planner with a deliberate mistake due must immediately
+// use the strongest move when the slider is dragged down to 0% human.
+for (let n = 0; n < 20; n++) planner.locked(0, 0);
 for (const bot of [90, 100]) {
   const args = [p.board, p.cur, p.hold, p.queue, true, null];
   assert.deepEqual(planner.choose(...args, bot), bestMove(...args));

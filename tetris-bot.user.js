@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TETR.IO Zen and Private Room Bot
 // @namespace    tetris-bot
-// @version      1.5.1
+// @version      1.6
 // @description  Plays TETR.IO Zen and private rooms using on-screen board reads. The Humanness slider adjusts move timing and strategy, and a separate speed cap limits pieces per second.
 // @match        https://tetr.io/*
 // @run-at       document-start
@@ -32,7 +32,7 @@
   const CFG = {
     toggleKey: 'F8',
     maxPps: 2,          // initial pieces per second cap; saved settings override it
-    botPercent: 0,      // Humanness slider: Human (0) to Instant (100)
+    botPercent: 0,      // Saved planner strength, inverse of the Humanness slider
     keyHoldMs: 0,       // how long each key is held down (0 = one event-loop turn; TETR.IO still sees every tap)
     keyGapMs: 0,        // gap between key presses
     shiftTimeoutMs: 1500,
@@ -769,7 +769,7 @@
 
   const moveTime = bot => 2000 * (1 - bot / 100);
   const paceLabel = bot => bot === 100 ? 'Full speed' : (moveTime(bot) / 1000).toFixed(2) + ' s/piece';
-  const strategyLabel = bot => bot + '% bot · ' + (bot >= 90 ? 'Tetris focus' : 'Mixed clears');
+  const strategyLabel = bot => (100 - bot) + '% human · ' + (bot >= 90 ? 'Tetris focus' : 'Mixed clears');
 
   function createPlanner(random = Math.random) {
     let credit = 0, threshold = 0.8 + random() * 0.4;
@@ -928,12 +928,12 @@
     if (move.useHold) await tap('hold');
     if (trial) {
       for (const key of trial.out) {
-        if (!state.on || window.__tbotId !== myId) return false;
+        if (!state.on || window.__tbotId !== myId || bot !== CFG.botPercent) return false;
         await tap(key);
       }
       await sleep(Math.min(moveTime(bot) / 5, 90 + Math.random() * 100));
       for (const key of trial.back) {
-        if (!state.on || window.__tbotId !== myId) return false;
+        if (!state.on || window.__tbotId !== myId || bot !== CFG.botPercent) return false;
         await tap(key);
       }
       state.dropCounts.reconsidered++;
@@ -952,12 +952,12 @@
         // the next input, including the extra preview shift from an empty hold.
         if (!state.cur || bot !== CFG.botPercent || !grabFrame() || !shiftedBy(q, readQueue(), move.qUsed)) return false;
       }
-      if (!state.on || window.__tbotId !== myId) return false;
+      if (!state.on || window.__tbotId !== myId || bot !== CFG.botPercent) return false;
       if (i === move.path.length) break;
       const [name, rot, bx, by] = move.path[i];
       if (name !== 'soft') await tap(name);
       else if (!(await softDrop(move.piece, rot, bx, by))) {
-        break;
+        return false;  // Re-read the pose before committing to a landing.
       }
     }
     if (!state.on || window.__tbotId !== myId) return false;
@@ -1344,7 +1344,7 @@
   }
   function showHumanness() {
     const bot = CFG.botPercent;
-    styleSlider.value = String(bot);
+    styleSlider.value = String(100 - bot);
     styleValue.textContent = strategyLabel(bot) + ' · ' + paceLabel(bot);
     styleSlider.setAttribute('aria-valuetext', styleValue.textContent);
   }
@@ -1412,13 +1412,13 @@
       styleSlider.setAttribute('aria-label', 'Humanness');
       styleSlider.style.cssText = 'width:clamp(90px,25vw,200px);height:26px;margin:0;accent-color:#65da99;cursor:pointer;touch-action:none';
       styleSlider.addEventListener('input', () => {
-        CFG.botPercent = styleSlider.valueAsNumber;
-        try { localStorage.setItem(STYLE_STORE, styleSlider.value); } catch { /* storage blocked */ }
+        CFG.botPercent = 100 - styleSlider.valueAsNumber;
+        try { localStorage.setItem(STYLE_STORE, String(CFG.botPercent)); } catch { /* storage blocked */ }
         showHumanness();
       });
       const heading = document.createElement('strong');
       heading.textContent = 'Humanness';
-      styleLabel.append('Human', styleSlider, 'Instant');
+      styleLabel.append('Instant', styleSlider, 'Human');
       styleValue = document.createElement('output');
       panel.append(heading, styleLabel, styleValue, label, toggleButton);
       for (const type of ['pointerdown', 'mousedown', 'click']) badge.addEventListener(type, e => e.stopPropagation());

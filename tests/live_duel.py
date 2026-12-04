@@ -104,8 +104,8 @@ def check_humanness_drag(page):
         page.mouse.up()
         value = int(style.input_value())
         assert 65 <= value <= 75, value
-        assert page.evaluate("window.__tbot.CFG.botPercent") == value
-        style.press("Home")
+        assert page.evaluate("window.__tbot.CFG.botPercent") == 100 - value
+        style.press("End")
     page.evaluate("document.exitFullscreen()")
     expect(style).to_be_visible()
 
@@ -141,12 +141,13 @@ def check_solo(browser):
     gaps = page.evaluate("times.slice(1).map((t,i) => t-times[i])")
     assert all(1800 < gap < 2600 for gap in gaps), gaps
     assert page.evaluate("drawn.size") > 24
-    for percent in (50, 89):
+    for percent in (50, 11):
         slider.evaluate("(el, value) => { el.value = value; el.dispatchEvent(new Event('input')); }", percent)
-        expect(page.locator("#strategy")).to_have_text(f"{percent}% bot · Mixed clears")
-    slider.press("ArrowRight")
-    expect(page.locator("#strategy")).to_have_text("90% bot · Tetris focus")
-    slider.press("End")
+        expect(page.locator("#strategy")).to_have_text(f"{percent}% human · Mixed clears")
+    slider.press("ArrowLeft")
+    expect(page.locator("#strategy")).to_have_text("10% human · Tetris focus")
+    slider.press("Home")
+    expect(page.locator("#strategy")).to_have_text("0% human · Tetris focus")
     expect(slider).to_have_attribute("aria-valuetext", "Full speed")
     page.wait_for_function("times.length >= 14")
     fast = page.evaluate("(times[13] - times[6]) / 7")
@@ -188,14 +189,15 @@ def main():
             check_slider(page)
             check_humanness_drag(page)
             style = page.get_by_role("slider", name="Humanness")
-            expect(style).to_have_attribute("aria-valuetext", "0% bot · Mixed clears · 2.00 s/piece")
+            expect(style).to_have_attribute("aria-valuetext", "100% human · Mixed clears · 2.00 s/piece")
             set_speed(page, 0)
             page.keyboard.press("F8")
             page.wait_for_function("window.lockTimes.length >= 3")
             human_gaps = page.evaluate("lockTimes.slice(1).map((t,i) => t-lockTimes[i])")
             assert all(1900 <= gap < 3000 for gap in human_gaps), human_gaps
-            style.press("End")
-            expect(style).to_have_attribute("aria-valuetext", "100% bot · Tetris focus · Full speed")
+            style.press("Home")
+            expect(style).to_have_attribute("aria-valuetext", "0% human · Tetris focus · Full speed")
+            assert page.evaluate("window.__tbot.CFG.botPercent") == 100
             start = page.evaluate("lockTimes.length")
             page.wait_for_function("n => lockTimes.length >= n + 6", arg=start)
             instant_gaps = page.evaluate("n => lockTimes[n+5] - lockTimes[n+1]", start)
@@ -203,9 +205,9 @@ def main():
             assert sample(page)["reconsidered"] == 0
             page.keyboard.press("F8")
             page.reload()
-            expect(style).to_have_attribute("aria-valuetext", "100% bot · Tetris focus · Full speed")
-            style.press("ArrowLeft")
-            expect(style).to_have_attribute("aria-valuetext", "99% bot · Tetris focus · 0.02 s/piece")
+            expect(style).to_have_attribute("aria-valuetext", "0% human · Tetris focus · Full speed")
+            style.press("ArrowRight")
+            expect(style).to_have_attribute("aria-valuetext", "1% human · Tetris focus · 0.02 s/piece")
             style.press("Escape")
             expect(style).not_to_be_focused()
             print("TETR.IO panel on rendered board:", human_gaps, "ms between Human locks,",
