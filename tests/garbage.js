@@ -21,6 +21,8 @@ const wrong = after.map(r => r.slice()); wrong[16][0] = 1;
 assert.strictEqual(rise(before, wrong), 0);
 assert.strictEqual(rise(before, before), 0);
 const bits = Array(20).fill(0);
+bits[19] = 1; // ordinary clears leave blocks on the board
+assert.strictEqual(window.__test.lineValueB(1, bits, Array(20).fill(0), 0), window.__tbot.CFG.w.perfectClear);
 assert.strictEqual(window.__test.lineValueB(2, bits, bits, 0), window.__tbot.CFG.w.burn);
 assert.strictEqual(window.__test.lineValueB(2, bits, bits, 0, 1), 40);
 assert.strictEqual(window.__test.lineValueB(1, bits, bits, 0, 1), window.__tbot.CFG.w.burn);

@@ -4,7 +4,42 @@ A bot for [TETR.IO](https://tetr.io), packaged as a Tampermonkey userscript. It 
 
 It plays Zen and private versus rooms. It aims for a clean stack, keeps column 10 open for Tetrises, and digs or clears earlier when the board or incoming garbage calls for it.
 
-## Install
+The versus search gives earlier attacks more weight. On a stack up to four rows high, it also checks for a perfect clear within the next three placements. When the garbage meter is red, it only pursues a perfect clear it can finish on the current piece.
+
+## Multiplayer in Brave
+
+Open [solo practice](solo.html) in Brave. The **Humanness** slider defaults to Human on the left, about two seconds per piece. Watch the approach, pause, turn and final drop. Some pieces line up in a provisional lane near the stack before changing columns. The right end runs at full speed. **Play myself (F8)** hands you the current piece and shows your average placement time. Press F8 again to return control to the bot.
+
+Below 90% bot, solo practice takes singles, doubles and triples and occasionally covers an empty cell. On a low stack it aims for one new hole about every ten pieces at the human end and every twenty at the midpoint. At 90% it switches to the lookahead search for Tetrises and perfect clears. At 100% it plays the selected move immediately, with no deliberate mistakes or second guesses. The practice slider belongs to the offline board. The Tampermonkey panel has its own speed control.
+
+For a private duel when ready, run the following with Brave, Python and Playwright installed:
+
+```powershell
+.\start-duel.ps1 -Duel
+```
+
+The launcher opens both dedicated Brave profiles, creates a private room, joins the second account and starts a match at 2 PPS. Both bots play at the same time. If the site requests sign-in, finish it in the corresponding window. The launcher prints each seat's placement count and closes the test windows after the result. To open one player for a friend's room, use `./start-duel.ps1 -Seat 2 -Room ABCD` with the actual room code. Use identities approved by TETR.IO for online bot play. [TETR.IO support](https://tetr.io/about/support/)
+
+### Optional local practice
+
+Run `.\start-duel.ps1 -Local` for an offline duel. **SirStacksALot** plays the current search with a perfect-clear bonus. **BinChicken** plays the same search with that bonus disabled. Both have visible BOT labels in the practice arena.
+
+Each bot gets the same seeded seven-bag sequence and one placement per turn. Singles, doubles, triples and quads send 0, 1, 2 and 4 rows. Full T-spins send two rows per cleared line and perfect clears add 10 rows. Each attack cancels pending garbage first, then simultaneous attacks cancel each other. Remaining garbage reaches the opponent on their next lock. The local rules omit gravity, combo and back-to-back bonuses. A top-out ends the round. After 100 placements each, net garbage sent decides the winner, with ties scored as draws. The next round starts automatically after four seconds.
+
+Close both match windows to stop the server after 15 seconds. To play a friend's strategy, close the running match, wait for it to stop, then run:
+
+```powershell
+.\start-duel.ps1 -Local -Opponent .\friend-bot.cjs
+```
+
+Supply a trusted local CommonJS module that exports a synchronous function. It receives `{ board, cur, hold, queue, incoming, moves }` and returns the integer index of its chosen legal move. The board has 20 rows from top to bottom, with 0 for empty, a piece letter for a block and G for garbage. Each move includes its resulting 0/1 board, cleared line count, spin, piece, rotation, position and hold decision. For example, this simple opponent chooses the first placement with the highest immediate line count:
+
+```js
+module.exports = ({ moves }) => moves.reduce((best, move, index) =>
+  move.lines > moves[best].lines ? index : best, 0);
+```
+
+## Userscript install (approved TETR.IO bots)
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/) in your browser.
 2. Create a new script, paste in [`tetris-bot.user.js`](tetris-bot.user.js), and save it.
@@ -13,7 +48,9 @@ It plays Zen and private versus rooms. It aims for a clean stack, keeps column 1
 
 If you've changed TETR.IO's default controls, press **F9** and press your own key for each action when asked (including rotate 180 and soft drop). The keys are saved in your browser.
 
-Press **F10** to set a maximum speed in pieces per second (0.25–20; 0 means unlimited). The setting is saved in the browser. Set it before starting: changing speed does not pause the game. This is a cap, so actual speed can be lower when reading or searching takes longer. Gravity keeps running during the wait; a very low cap may cause pieces to lock before the bot can move them.
+Drag **Speed** on the bottom-left BOT panel to change the pace during a game. New profiles start at **2 pieces per second**. The slider runs from 0.25 to 20 in quarter-piece steps, with **Unlimited** at the far right. Each browser profile remembers its own cap. **F10** focuses the slider, the arrow keys adjust it, and **Escape** returns focus to the game. Search and input time can reduce the actual rate. Gravity continues while the bot waits.
+
+Each bot can hard-drop at most twice in a row. It then uses Down and waits for a confirmed natural lock. It can also choose Down earlier. With room to maneuver and no incoming garbage, it sometimes tries another orientation and column, pauses briefly, and changes its mind before landing. After 9–18 confirmed placements it also looks for a slightly lower-scoring move that lands differently. It defers that choice when the stack is high, garbage is incoming, or it sees a perfect clear.
 
 Recommended TETR.IO settings:
 - **Config → Handling → SDF: ∞.** Tucks and spins need instant soft drop. If soft drop is slow, the bot turns them off by itself and says so on its badge.
@@ -39,8 +76,24 @@ Recommended TETR.IO settings:
 
 The Python helpers need `pip install playwright`.
 
+For reproducible strategy comparisons, save a copy of the prior Node-compatible userscript as a `.cjs` file. Run `node versus.js --benchmark previous-bot.cjs 10 57401` for ten consecutive seeds starting at 57401. Both versions receive the same piece stream per round. Each result includes pieces placed, net attack sent, perfect clears, top-outs and the running match record.
+
+To check live speed changes without taking desktop focus, run the rendered-board test in headless Brave:
+
+```powershell
+py tests/live_duel.py --brave "C:/Program Files/BraveSoftware/Brave-Browser/Application/brave.exe" --fixture
+```
+
+This checks saved slider settings, times both hard and natural locks on a local canvas, and verifies that the bot reads the advancing queue. For real private matches on Windows, close the two dedicated game windows and run the following with their existing signed-in profiles:
+
+```powershell
+py tests/windows_duel.py --brave "C:/Program Files/BraveSoftware/Brave-Browser/Application/brave.exe" --rounds 3
+```
+
+The runner opens regular Brave on a separate Windows desktop, sets both players to 2 PPS, and closes those sessions when the series ends. It prints the path to the match log. Supply `--opponent-script previous.user.js` to put an earlier userscript in seat one. The desktop you are using keeps its input focus.
+
 For a simple garbage stress test, run `GARBAGE_EVERY=20 GARBAGE_ROWS=2 node sim.js 500 3`. It adds rows with a shared random gap on a schedule; it does not model attack cancellation or multiplayer rules. The screen reader recognizes solid gray garbage in the default skin and resynchronizes after the stack rises. When it recognizes red incoming garbage in the framed versus meter, the search relaxes its penalty on doubles and triples. Other meter colors and precise attack timing are not modeled. A two-player private-room test verified sending and receiving garbage, including a short run after four incoming rows; longer matches, other skins, and different room layouts have not been qualified. Keep the game tab in the foreground, since background rendering and timers can disrupt screen reading and inputs.
 
 ## Fair play
 
-Bots aren't welcome in TETR.IO's public modes (Quick Play, Tetra League). Use this in Zen, solo modes, or private rooms where everyone knows it's a bot.
+Use the local duel for development and friend matches. Online bot accounts require approval from TETR.IO. [TETR.IO support](https://tetr.io/about/support/)

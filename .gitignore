@@ -3,3 +3,4 @@ brave-bot-profile/
 shots/
 __pycache__/
 *.log
+.duel/

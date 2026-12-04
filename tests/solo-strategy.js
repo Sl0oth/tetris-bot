@@ -1,0 +1,61 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { newPlayer, lock } = require('../versus');
+const source = fs.readFileSync(require.resolve('../tetris-bot.user.js'), 'utf8');
+const browser = {};
+new Function('window', 'document', source)(browser, {
+  currentScript: { hasAttribute: key => key === 'data-solo-engine' }
+});
+const { createPlanner, bestMove } = browser.soloEngine;
+
+function countHoles(board) {
+  let holes = 0;
+  for (let x = 0; x < 10; x++) {
+    let covered = false;
+    for (const row of board) {
+      if (row[x]) covered = true;
+      else if (covered) holes++;
+    }
+  }
+  return holes;
+}
+
+function measure(bot) {
+  const clears = [0, 0, 0, 0, 0];
+  let added = 0;
+  for (const seed of [97, 451, 709, 1201]) {
+    const p = newPlayer('Solo', seed);
+    let state = seed;
+    const planner = createPlanner(() => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      return state / 2 ** 32;
+    });
+    for (let n = 0; n < 200; n++) {
+      const before = countHoles(p.board);
+      const move = planner.choose(p.board, p.cur, p.hold, p.queue, true, null, bot);
+      assert.ok(move, 'Unexpected top-out');
+      lock(p, move);
+      const gain = countHoles(p.board) - before;
+      assert.equal(move.holeGain, gain);
+      planner.locked(bot, gain);
+      added += Math.max(0, gain);
+      clears[move.lines]++;
+    }
+  }
+  console.log(bot + '% bot: ' + added + ' new holes in 800 pieces; clears by size: ' + clears.slice(1));
+  assert.ok(clears[1] && clears[2] && clears[3]);
+  return added;
+}
+
+const low = measure(0), mid = measure(50), near = measure(89);
+assert.ok(low > mid && mid > near);
+assert.ok(800 / mid >= 16 && 800 / mid <= 24, 'Midpoint hole frequency');
+const p = newPlayer('Solo', 123), planner = createPlanner();
+for (const bot of [90, 100]) {
+  const args = [p.board, p.cur, p.hold, p.queue, true, null];
+  assert.deepEqual(planner.choose(...args, bot), bestMove(...args));
+}
+p.board[19] = ['G','G','G',0,0,0,0,'G','G','G'];
+const finish = planner.choose(p.board, 'I', null, [], false, null, 100);
+assert.ok(finish.board.every(row => row.every(cell => !cell)));

@@ -1,0 +1,105 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Solo bot practice</title>
+<script>
+  if (!new URLSearchParams(location.search).has('reader')) location.replace('../solo.html');
+</script>
+<style>
+  :root { color-scheme: dark; font: 16px 'Segoe UI', sans-serif; background: #101010; color: #eee; }
+  body { margin: 0 auto; max-width: 760px; padding: 16px; }
+  h1 { margin: 0 0 4px; font-size: 22px; }
+  #pixi { width: 100%; height: auto; }
+</style>
+<script src="../tetris-bot.user.js"></script>
+<h1>Solo bot practice</h1>
+<div id="stats" aria-live="off">F8 starts or pauses play.</div>
+<canvas id="pixi" width="760" height="550"></canvas>
+<script>
+// A fixed seven-piece stream with hold, instant soft drop and a lock delay.
+// The bot sees its stack and preview through canvas pixels.
+const ctx = document.querySelector('canvas').getContext('2d');
+const hue = { Z:357, L:23, O:48, S:83, I:158, J:251, T:306 };
+const sequence = 'TOLZSJI';
+const emptyRow = () => Array(10).fill(null);
+let board = Array.from({length:20}, emptyRow), index = 0, hold = null;
+const next = () => sequence[index++ % sequence.length];
+let current = next(), queue = Array.from({length:5}, next), x = 3, y = -2, rot = 0;
+window.lockTimes = [];
+window.lockKinds = [];
+let lockTimer, fallTimer, finished = false;
+function paint(piece, col, row) {
+  ctx.fillStyle = 'hsl(' + hue[piece] + ' 90% 55%)';
+  ctx.fillRect(250 + 20 * col + 1, 75 + 20 * row + 1, 18, 18);
+}
+function render() {
+  ctx.fillStyle = '#101010'; ctx.fillRect(0, 0, 760, 550);
+  ctx.fillStyle = 'white';
+  ctx.fillRect(249, 75, 1, 400); ctx.fillRect(450, 75, 1, 400); ctx.fillRect(250, 475, 200, 1);
+  board.forEach((row, j) => row.forEach((piece, i) => { if (piece) paint(piece, i, j); }));
+  queue.forEach((piece, i) => paint(piece, 13, 2 + 3*i));
+  if (hold) paint(hold, -3, 2);
+  for (const [dx,dy] of window.__tbot.SHAPES[current][rot]) paint(current, x+dx, y+dy);
+}
+function fits(col, row, angle) {
+  return window.__tbot.SHAPES[current][angle].every(([dx,dy]) =>
+    col+dx >= 0 && col+dx < 10 && row+dy < 20 && (row+dy < 0 || !board[row+dy][col+dx]));
+}
+function pull() { queue.push(next()); return queue.shift(); }
+function lock(kind) {
+  clearTimeout(lockTimer);
+  clearInterval(fallTimer);
+  if (window.__tbot.SHAPES[current][rot].some(([,dy]) => y + dy < 0)) {
+    finished = true;
+    if (window.__tbot.state.on) window.__tbot.toggle();
+    document.getElementById('stats').textContent = 'Top out · reload to play again';
+    return;
+  }
+  for (const [dx,dy] of window.__tbot.SHAPES[current][rot]) board[y+dy][x+dx] = current;
+  board = board.filter(row => !row.every(Boolean));
+  while (board.length < 20) board.unshift(emptyRow());
+  window.lockTimes.push(performance.now());
+  window.lockKinds.push(kind);
+  document.getElementById('stats').textContent = window.lockTimes.length + ' pieces · ' +
+    (kind === 'soft' ? 'Soft drop' : 'Hard drop') + ' · F8 pauses play';
+  current = pull(); x = 3; y = -2; rot = 0;
+  render();
+}
+document.addEventListener('keydown', e => {
+  if (finished) return;
+  const turns = window.__tbot.SHAPES[current].length;
+  const angle = {ArrowUp:1, KeyZ:3, KeyA:2}[e.code];
+  if (angle) {
+    const target = (rot + angle) % turns;
+    if (fits(x, y, target)) rot = target;
+  } else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') {
+    const col = x + (e.code === 'ArrowLeft' ? -1 : 1);
+    if (fits(col, y, rot)) x = col;
+  } else if (e.code === 'KeyC') {
+    [hold, current] = [current, hold || pull()]; x = 3; y = -2; rot = 0;
+  } else if (e.code === 'Space' || e.code === 'ArrowDown') {
+    if (e.code === 'ArrowDown' && location.hash === '#play' && fits(x, y+1, rot)) {
+      clearInterval(fallTimer);
+      fallTimer = setInterval(() => {
+        if (fits(x, y+1, rot)) y++;
+        if (!fits(x, y+1, rot)) {
+          clearInterval(fallTimer);
+          clearTimeout(lockTimer);
+          lockTimer = setTimeout(() => lock('soft'), 180);
+        }
+        render();
+      }, 18);
+      return;
+    }
+    while (fits(x, y+1, rot)) y++;
+    if (e.code === 'Space') { lock('hard'); return; }
+  } else return;
+  clearTimeout(lockTimer);
+  if (!fits(x, y+1, rot)) lockTimer = setTimeout(() => lock('soft'), 180);
+  render();
+});
+document.addEventListener('keyup', e => {
+  if (e.code === 'ArrowDown') clearInterval(fallTimer);
+});
+render();
+if (location.hash === '#play') window.__tbot.toggle();
+</script>
