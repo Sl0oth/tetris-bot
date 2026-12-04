@@ -58,7 +58,7 @@ Recommended TETR.IO settings:
 
 ## How it works
 
-- **Screen reading:** it finds the board on the WebGL canvas, then reads the stack, the falling piece, the hold box and the 5-piece queue by colour.
+- **Screen reading:** the bot looks for the 10-by-20 playfield and checks its five-piece preview. When the board has no visible edge, it estimates the grid position and cell size from the spacing of five recognizable preview silhouettes. It identifies tetrominoes by shape, with a default-color fallback for small previews, and samples the field background to read the stack. This relies on visible pieces and the standard right-hand preview layout.
 - **Moves:** a BFS over every pose a piece can reach with TETR.IO's SRS+ kicks (left/right, CW/CCW/180, soft drop), so it can tuck and spin. Each move uses the shortest key sequence.
 - **Search:** a beam search over the current piece, the full queue and hold (6 pieces deep). It scores positions on holes, surface bumpiness, shafts outside the well, Tetris readiness and height. Clearing 1 to 3 lines is heavily penalised. The two exceptions are digging out holes and avoiding a top-out.
 - **Staying in sync:** it plays from its own copy of the board. That copy gets corrected whenever the screen shows a different board in three reads in a row (this filters out animations). If it loses track, it watches the screen until it finds the falling piece. It never presses keys blindly. Keys go out with one event-loop turn between them. Sending them faster gets inputs dropped.

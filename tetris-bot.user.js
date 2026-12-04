@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TETR.IO Zen and Private Room Bot
 // @namespace    tetris-bot
-// @version      1.6
+// @version      1.7
 // @description  Plays TETR.IO Zen and private rooms using on-screen board reads. The Humanness slider adjusts move timing and strategy, and a separate speed cap limits pieces per second.
 // @match        https://tetr.io/*
 // @run-at       document-start
@@ -142,23 +142,20 @@
   }
   const cellOk = g => !trustedCell || Math.abs(g.cell - trustedCell) / trustedCell < 0.03;
   function calibrate() {
-    if (baseGeo) { const g = trackBoard(baseGeo); if (g) return g; }
+    if (baseGeo) {
+      if (baseGeo.fromPreview && readQueue(baseGeo)) return baseGeo;
+      if (!baseGeo.fromPreview) { const g = trackBoard(baseGeo); if (g) return g; }
+    }
     if (!frame.full) grabFrame(true);   // lost it: search the whole canvas
     let g = findBoard();
-    if (g && !cellOk(g)) g = null;
     if (g && !trustedCell) trustedCell = g.cell;   // only the strict search sets the size
-    // the loose search can lock onto the wrong shape: keep it only if the queue
-    // reads from there (or its size matches the one the strict search found)
-    if (!g) {
-      g = findBoardByBottom();
-      if (g && !cellOk(g)) g = null;
-      if (g && !trustedCell) { const keep = geo; geo = g; if (!readQueue()) g = null; geo = keep; }
-    }
+    if (!g) g = findBoardByBottom();
+    if (!g) g = findBoardByPreview();
     if (g) baseGeo = g;
     return g;
   }
 
-  // Fallback full search from the bottom edge (a white line exactly 10 cells
+  // Fallback full search from the bottom edge (a line exactly 10 cells
   // wide that badges never cover), verified like trackBoard.
   function findBoardByBottom() {
     const { width, height } = frame;
@@ -166,7 +163,7 @@
     for (let y = 40; y < height - 2; y++) {
       let s = -1;
       for (let x = 0; x <= width; x++) {
-        const on = x < width && isWhite(x, y) && !isWhite(x, y - 3);
+        const on = x < width && frameEdge(x, y, 0, -3);
         if (on && s < 0) s = x;
         if (!on && s >= 0) { const L = x - s; if (L >= 100 && L <= width * 0.6) cands.push({ x: s, y, L }); s = -1; }
       }
@@ -176,17 +173,21 @@
       const cell = c.L / 10, y0 = Math.round(c.y - 20 * cell);
       if (y0 < 0) continue;
       const g = trackBoard({ x0: c.x, y0, cell });
-      if (g) return g;
+      if (g && cellOk(g) && readQueue(g)) return g;
     }
     return null;
   }
 
-  function isWhite(x, y) {
-    const i = (((y | 0) - frame.oy) * frame.width + ((x | 0) - frame.ox)) * 4, d = frame.data;
-    return d[i] > 200 && d[i + 1] > 200 && d[i + 2] > 200;
+  // Either side of the rim can be lighter. A flat fill produces no edge.
+  function edgeAt(d, i, j) {
+    return Math.abs(d[i] - d[j]) > 24 || Math.abs(d[i+1] - d[j+1]) > 24 || Math.abs(d[i+2] - d[j+2]) > 24;
+  }
+  function frameEdge(x, y, dx, dy) {
+    const i = (((y | 0) - frame.oy) * frame.width + (x | 0) - frame.ox) * 4;
+    return edgeAt(frame.data, i, i + (dy * frame.width + dx) * 4);
   }
 
-  // Score shifts of the base geometry by how well the left edge (white line,
+  // Score shifts of the base geometry by how well the left edge (bright line,
   // board to its right) and the bottom edge line up.
   // Shifts are tried nearest-first from where the board was last seen; a
   // near-perfect match ends the search early (the board is usually still).
@@ -204,8 +205,8 @@
       const lx = b.x0 - 1 + dx, top = b.y0 + dy, by = top + hPx;
       if (lx < frame.ox + 4 || top < frame.oy || by >= y1 || lx + wPx + 4 >= x1) continue;
       let s = 0;
-      for (let y = top + 2; y < by - 2; y += 2) if (isWhite(lx, y) && !isWhite(lx + 3, y)) s++;
-      for (let x = lx + 4; x < lx + wPx; x += 2) if (isWhite(x, by) && !isWhite(x, by - 3)) s++;
+      for (let y = top + 2; y < by - 2; y += 2) if (frameEdge(lx, y, 3, 0)) s++;
+      for (let x = lx + 4; x < lx + wPx; x += 2) if (frameEdge(x, by, 0, -3)) s++;
       if (s > bestScore) { bestScore = s; best = { x0: b.x0 + dx, y0: b.y0 + dy, cell: C }; lastShift = [dx, dy]; }
       if (s >= maxScore * 0.95) break;
     }
@@ -213,27 +214,21 @@
   }
 
   // Full search: the board's left edge and the outer right edge (after the
-  // garbage meter) are thin white lines, 20 cells long, 10.8 cells apart.
+  // garbage meter) are thin lines, 20 cells long, 10.8 cells apart.
   function findBoard() {
-    // A frame edge is a thin white line with the (dark) board on one side.
+    // A frame edge contrasts with the board on one side.
     // Left edge: board to its right. Right outer edge: meter to its left.
     // Backgrounds can be bright (waterfalls, sky), so require the matching
     // pair: same length, same top, 10.8 cells apart.
     const { width, height, data } = frame;
-    const white = (x, y) => { const i = (y * width + x) * 4; return data[i] > 200 && data[i + 1] > 200 && data[i + 2] > 200; };
     const GAP = 6;   // tolerate tiny breaks only, so background bits don't join the line
     const lefts = [], rights = [];
     for (let x = 4; x < width - 4; x++) {
       const L = { s: -1, last: -1e9, best: 0, top: 0 }, R = { s: -1, last: -1e9, best: 0, top: 0 };
       for (let y = 0; y < height; y++) {
-        if (!white(x, y)) continue;
-        for (const [st, side] of [[L, 3], [R, -3]]) {
-          if (white(x + side, y)) continue;
-          if (y - st.last > GAP) st.s = y;
-          st.last = y;
-          const len = y - st.s + 1;
-          if (len > st.best) { st.best = len; st.top = st.s; }
-        }
+        const i = (y * width + x) * 4;
+        if (edgeAt(data, i, i + 12)) extend(L, y);
+        if (edgeAt(data, i, i - 12)) extend(R, y);
       }
       if (L.best > height * 0.15) lefts.push({ x, len: L.best, top: L.top });
       if (R.best > height * 0.15) rights.push({ x, len: R.best, top: R.top });
@@ -252,11 +247,21 @@
         // prefer the right-hand candidate at the same height and size.
         if (!best || l.len > best.len + 3 ||
             (Math.abs(l.len - best.len) <= 3 && Math.abs(l.top - best.top) <= 3 &&
-             l.x > best.x && l.x - best.x < 1.2 * cell)) best = l;
+             l.x > best.x && l.x - best.x < 1.2 * cell)) {
+          const g = { x0: l.x + 1, y0: l.top, cell };
+          if (cellOk(g) && readQueue(g)) best = l;
+        }
       }
     }
     if (!best) return null;
     return { x0: best.x + 1, y0: best.top, cell: best.len / H };
+
+    function extend(run, y) {
+      if (y - run.last > GAP) run.s = y;
+      run.last = y;
+      const len = y - run.s + 1;
+      if (len > run.best) { run.best = len; run.top = run.s; }
+    }
   }
 
   function hueOf(r, g, b) {
@@ -275,25 +280,183 @@
     return bd < 20 ? best : null;
   }
 
-  // Identify the piece drawn around (cx, cy) in cell units relative to the board.
-  // Returns a piece letter, null for empty, or undefined if unreadable.
-  function pieceAt(cxCells, cyCells) {
-    const { x0, y0, cell: C } = geo;
-    const cx = x0 + cxCells * C, cy = y0 + cyCells * C;
-    let n = 0, sr = 0, sg = 0, sb = 0;
-    for (let y = cy - 1.2 * C; y < cy + 1.2 * C; y += 2)
-      for (let x = cx - 2.2 * C; x < cx + 2.2 * C; x += 2) {
-        const [r, g, b] = px(x, y), mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-        if (mx > 110 && mx - mn > 60) { n++; sr += r; sg += g; sb += b; }
-      }
-    if (n < 40) return null;
-    return hueToPiece(hueOf(sr / n, sg / n, sb / n)) || undefined;
+  function matchesTint(r, g, b, tint) {
+    return tint && Math.abs(r - tint[0]) <= 12 && Math.abs(g - tint[1]) <= 12 && Math.abs(b - tint[2]) <= 12;
   }
 
-  function readQueue() {
+  function blockPixel(r,g,b,tint) {
+    if (tint) return !matchesTint(r,g,b,tint);
+    const hi = Math.max(r,g,b), lo = Math.min(r,g,b);
+    return (hi > 90 && hi-lo > 45) || (lo > 38 && hi-lo < 20);
+  }
+
+  // Sample the empty field across the spawn rows, both inside and near cell
+  // edges, so a falling tetromino alone cannot establish the background.
+  function fieldTint(geometry) {
+    const { x0, y0, cell } = geometry;
+    const cached = frame.fieldTint;
+    if (cached && cached.x0 === x0 && cached.y0 === y0 && cached.cell === cell) return cached.tint;
+    const samples = [];
+    for (const row of [0.15, 1.5, 2.85])
+      for (const col of [0.2, 2.5, 4.8, 6.5, 9.2]) samples.push(px(x0 + col * cell, y0 + row * cell));
+    const tint = samples.find(color => samples.filter(([r,g,b]) => matchesTint(r, g, b, color)).length >= 12);
+    frame.fieldTint = { x0, y0, cell, tint };
+    return tint;
+  }
+
+  // Follow gradual changes down a translucent or shaded board. An occupied
+  // row must not redefine its own pieces as background: accept only a small
+  // change from the last row and require agreement across multiple columns.
+  function rowTint(geometry, row) {
+    const base = fieldTint(geometry), cached = frame.fieldTint;
+    if (row < 0) {
+      // Hidden spawn rows can be drawn over the page background.
+      const samples = Array.from({ length:W }, (_,x) =>
+        px(geometry.x0+(x+0.5)*geometry.cell,geometry.y0+(row+0.5)*geometry.cell));
+      return samples.find(c => samples.filter(rgb => matchesTint(...rgb,c)).length >= 6) || base;
+    }
+    if (!base) return base;
+    if (!cached.rows) {
+      cached.rows = [];
+      let previous = base, previousRow = -1, slope = [0,0,0];
+      for (let y = 0; y < H; y++) {
+        const samples = Array.from({ length:W }, (_,col) =>
+          px(geometry.x0+(col+0.5)*geometry.cell,geometry.y0+(y+0.5)*geometry.cell));
+        const distance = y-previousRow;
+        // Carry the observed gradient across dense rows with few empty cells.
+        const predicted = previous.map((v,i) => v + slope[i]*Math.min(distance,8));
+        const next = samples.find(c => matchesTint(...c, predicted) &&
+          samples.filter(rgb => matchesTint(...rgb,c)).length >= 3);
+        if (next) {
+          slope = next.map((v,i) => (v-previous[i])/distance);
+          previous = next; previousRow = y;
+        }
+        cached.rows.push(next || predicted);
+      }
+    }
+    return cached.rows[row];
+  }
+
+  const previewShapes = Object.entries(SHAPES).map(([piece, rotations]) => {
+    const cells = rotations[0], left = Math.min(...cells.map(([x]) => x)), top = Math.min(...cells.map(([,y]) => y));
+    const width = Math.max(...cells.map(([x]) => x)) - left + 1;
+    const height = Math.max(...cells.map(([,y]) => y)) - top + 1;
+    const mask = cells.reduce((bits, [x,y]) => bits | 1 << ((y-top)*width + x-left), 0);
+    return { piece, width, height, mask };
+  });
+
+  // Identify the four minos by their silhouette, including mirrored pieces.
+  // Measuring the occupied rectangle also accommodates scaled-down previews.
+  function previewShape(cx, cy, cell) {
+    const step = cell / 5;
+    const at = (x,y) => px(cx + x*step, cy + y*step);
+    const corners = [at(-11,-6), at(11,-6), at(-11,6), at(11,6)];
+    const background = corners.find(c => corners.filter(rgb => matchesTint(...rgb, c)).length >= 3);
+    if (!background) return null;
+    const occupied = (x,y) => !matchesTint(...at(x,y), background);
+    let left = 12, right = -12, top = 7, bottom = -7;
+    for (let y = -6; y <= 6; y++) for (let x = -11; x <= 11; x++) {
+      if (!occupied(x,y)) continue;
+      left = Math.min(left,x); right = Math.max(right,x);
+      top = Math.min(top,y); bottom = Math.max(bottom,y);
+    }
+    const w = right-left+1, h = bottom-top+1;
+    for (const shape of previewShapes) {
+      const dx = w/shape.width, dy = h/shape.height;
+      if (Math.min(dx,dy) < 2.8 || Math.max(dx,dy) > 6 || Math.abs(dx-dy) > 1.4) continue;
+      let mask = 0;
+      for (let y = 0; y < shape.height; y++) for (let x = 0; x < shape.width; x++) {
+        if (occupied(left-0.5+(x+0.5)*dx, top-0.5+(y+0.5)*dy)) mask |= 1 << (y*shape.width+x);
+      }
+      if (mask === shape.mask) return shape.piece;
+    }
+    return null;
+  }
+
+  // Without a visible perimeter, five evenly spaced preview silhouettes give
+  // both the cell pitch (one third of their spacing) and the playfield origin.
+  function findBoardByPreview() {
+    const { width, height, data } = frame;
+    const largest = Math.min(height / H, width / 16);
+    for (let scale = largest; scale >= 7; scale /= 1.3) {
+      const step = Math.max(1, Math.round(scale/7));
+      const half = Math.round(2.4*scale), stride = Math.max(2, Math.round(scale/4));
+      for (let x = half; x < width-half; x += stride) {
+        const runs = [];
+        let run = null;
+        for (let y = 0; y < height; y += step) {
+          const start = (y*width+x-half)*4;
+          let left = Infinity, right = -Infinity;
+          if (!edgeAt(data, start, start+8*half)) {
+            for (let offset = stride; offset < 2*half; offset += stride) {
+              if (!edgeAt(data, start, start+4*offset)) continue;
+              left = Math.min(left, x-half+offset); right = x-half+offset;
+            }
+          }
+          if (right >= left) {
+            if (!run) run = { top:y, left, right };
+            run.bottom = y;
+            run.left = Math.min(run.left,left); run.right = Math.max(run.right,right);
+          } else if (run && y-run.bottom > step*2) {
+            runs.push({ x:(run.left+run.right)/2, y:(run.top+run.bottom)/2 });
+            run = null;
+            if (runs.length < 5) continue;
+            const five = runs.slice(-5);
+            const cell = (five[4].y-five[0].y)/12;
+            if (cell < scale*0.72 || cell > scale*1.35) continue;
+            const cx = five.reduce((sum,p) => sum+p.x,0)/5;
+            const cy = five.reduce((sum,p,k) => sum+p.y-3*k*cell,0)/5;
+            if (five.some((p,k) => Math.abs(p.x-cx) > 0.4*cell || Math.abs(p.y-cy-3*k*cell) > 0.3*cell)) continue;
+            const g = { x0:Math.round(cx-13.35*cell), y0:Math.round(cy-2.31*cell), cell, fromPreview:true };
+            if (g.x0 < 0 || g.y0 < 0 || g.y0+H*cell > height+1 || !cellOk(g)) continue;
+            if (five.every((p,k) => previewShape(cx,cy+3*k*cell,cell))) return g;
+          }
+        }
+      }
+    }
+    return null;
+  }
+
+  // Identify the piece drawn around (cx, cy) in cell units relative to the board.
+  // Returns a piece letter, null for empty, or undefined if unreadable.
+  function pieceAt(cxCells, cyCells, geometry = geo) {
+    const { x0, y0, cell: C } = geometry;
+    const tint = fieldTint(geometry);
+    const cx = x0 + cxCells * C, cy = y0 + cyCells * C;
+    if (cx - 2.2*C < frame.ox || cx + 2.2*C >= frame.ox + frame.width ||
+        cy - 1.2*C < frame.oy || cy + 1.2*C >= frame.oy + frame.height) return undefined;
+    const shape = previewShape(cx, cy, C);
+    if (shape && cxCells > 0) return shape;
+    let n = 0, samples = 0, sr = 0, sg = 0, sb = 0;
+    for (let y = cy - 1.2 * C; y < cy + 1.2 * C; y += 2)
+      for (let x = cx - 2.2 * C; x < cx + 2.2 * C; x += 2) {
+        samples++;
+        const [r, g, b] = px(x, y), mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+        if (mx > 110 && mx - mn > 60 && !matchesTint(r, g, b, tint)) { n++; sr += r; sg += g; sb += b; }
+      }
+    if (n < 40) {
+      // A normally colorful piece turns gray while hold is locked. Treat a
+      // gray silhouette as a piece only if the queue also uses a gray skin.
+      if (shape && cxCells < 0 && !previewHasColor(geometry)) return shape;
+      return null;
+    }
+    if (n > 0.85 * samples) return undefined; // A preview piece has empty space around it.
+    return shape || hueToPiece(hueOf(sr / n, sg / n, sb / n)) || undefined;
+  }
+
+  function previewHasColor(geometry) {
+    const { x0, y0, cell } = geometry, tint = fieldTint(geometry);
+    for (let y = 1.5; y < 3.3; y += 0.4) for (let x = 11.8; x < 15; x += 0.4) {
+      const rgb = px(x0+x*cell, y0+y*cell);
+      if (Math.max(...rgb) - Math.min(...rgb) > 60 && !matchesTint(...rgb, tint)) return true;
+    }
+    return false;
+  }
+
+  function readQueue(geometry = geo) {
     const q = [];
     for (let k = 0; k < 5; k++) {
-      const p = pieceAt(13.35, 2.31 + 3 * k);
+      const p = pieceAt(13.35, 2.31 + 3 * k, geometry);
       if (!p) return null;
       q.push(p);
     }
@@ -312,11 +475,12 @@
     if (p) return p;
     const { x0, y0, cell: C } = geo;
     const cx = x0 - 2.65 * C, cy = y0 + 2.31 * C;
+    const background = px(cx-2.2*C, cy-1.2*C);
     let grey = 0;
     for (let y = cy - 1.2 * C; y < cy + 1.2 * C; y += 2)
       for (let x = cx - 2.2 * C; x < cx + 2.2 * C; x += 2) {
         const [r, g, b] = px(x, y), mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-        if (mx > 38 && mx - mn < 20) grey++;
+        if (mx > 38 && mx - mn < 20 && !matchesTint(r,g,b,background)) grey++;
       }
     return grey >= 60 ? 'locked' : 'empty';
   }
@@ -326,41 +490,54 @@
   function detectActive(expectedPiece = null) {
     const { x0, y0, cell: C } = geo;
     const R0 = -3, R1 = H - 1, lab = {};
-    for (let r = R0; r <= R1; r++) for (let c = 0; c < W; c++) {
-      const cx = x0 + (c + 0.5) * C, cy = y0 + (r + 0.5) * C;
+    for (let r = R0; r <= R1; r++) {
+      const cy = y0 + (r + 0.5) * C;
       if (cy - 4 < 0) continue;
-      const votes = {};
-      for (const [dx, dy] of [[-3, -3], [3, -3], [0, 0], [-3, 3], [3, 3]]) {
-        const [R, G, B] = px(cx + dx, cy + dy), mx = Math.max(R, G, B), mn = Math.min(R, G, B);
-        if (mx > 110 && mx - mn > 60) { const p = hueToPiece(hueOf(R, G, B)); if (p) votes[p] = (votes[p] || 0) + 1; }
+      const tint = rowTint(geo, r);
+      for (let c = 0; c < W; c++) {
+        const cx = x0 + (c + 0.5) * C;
+        let votes = 0;
+        for (const [dx, dy] of [[-3, -3], [3, -3], [0, 0], [-3, 3], [3, 3]]) {
+          if (blockPixel(...px(cx + dx, cy + dy), tint)) votes++;
+        }
+        if (votes >= 4) lab[r + ',' + c] = px(cx, cy);
       }
-      for (const [p, v] of Object.entries(votes)) if (v >= 4) lab[r + ',' + c] = p;
     }
-    // connected components of same-letter cells
+    // An isolated silhouette can contain differently colored minos. Also
+    // try grouping by color to separate pieces touching the stack.
+    const found = componentShapes(lab, false);
+    if (!found.some(f => f.top <= 1 && (!expectedPiece || f.p === expectedPiece))) {
+      found.push(...componentShapes(lab, true));
+    }
+    for (const f of found) { f.ghost = hasGhost(f.cells); f.floating = isFloating(f.cells); }
+    const live = found.filter(f => (!expectedPiece || f.p === expectedPiece) && (f.ghost || f.top <= 1 || f.floating));
+    if (!live.length) return null;
+    live.sort((a, b) => (b.ghost - a.ghost) || (a.top - b.top));
+    return live[0];
+  }
+
+  function componentShapes(lab, separateColors) {
     const seen = new Set(), found = [];
     for (const key of Object.keys(lab)) {
       if (seen.has(key)) continue;
-      const p = lab[key], comp = [], stack = [key];
+      const color = lab[key], comp = [], stack = [key];
       seen.add(key);
       while (stack.length) {
         const k = stack.pop(); comp.push(k.split(',').map(Number));
         const [r, c] = k.split(',').map(Number);
         for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
           const nk = (r + dr) + ',' + (c + dc);
-          if (lab[nk] === p && !seen.has(nk)) { seen.add(nk); stack.push(nk); }
+          if (lab[nk] && !seen.has(nk) && (!separateColors || lab[nk].every((v,i) => Math.abs(v-color[i]) <= 36))) {
+            seen.add(nk); stack.push(nk);
+          }
         }
       }
-      if (comp.length === 4 && matchesShape(p, comp)) found.push({ p, cells: comp, top: Math.min(...comp.map(x => x[0])) });
+      if (comp.length === 4) {
+        const p = Object.keys(SHAPES).find(piece => matchesShape(piece, comp));
+        if (p) found.push({ p, cells: comp, top: Math.min(...comp.map(x => x[0])) });
+      }
     }
-    if (!found.length) return null;
-    // the falling piece has its grey ghost straight below it, or is still in
-    // the spawn area; anything else is a piece of the stack that happens to
-    // stand alone in its colour
-    for (const f of found) { f.ghost = hasGhost(f.cells); f.floating = isFloating(f.cells); }
-    const live = found.filter(f => (!expectedPiece || f.p === expectedPiece) && (f.ghost || f.top <= 1 || f.floating));
-    if (!live.length) return null;
-    live.sort((a, b) => (b.ghost - a.ghost) || (a.top - b.top));
-    return live[0];
+    return found;
   }
 
   // A falling piece has nothing straight under any of its cells; a piece in
@@ -369,11 +546,11 @@
     if (r >= H) return true;
     if (r < 0) return false;
     const { x0, y0, cell: C } = geo;
+    const tint = rowTint(geo, r);
     const cx = x0 + (c + 0.5) * C, cy = y0 + (r + 0.5) * C;
     let n = 0;
     for (const [dx, dy] of [[-3, -3], [3, -3], [0, 0], [-3, 3], [3, 3]]) {
-      const [R, G, B] = px(cx + dx, cy + dy), mx = Math.max(R, G, B), mn = Math.min(R, G, B);
-      if ((mx > 90 && mx - mn > 45) || (mn > 38 && mx - mn < 20)) n++;
+      if (blockPixel(...px(cx + dx, cy + dy), tint)) n++;
     }
     return n >= 3;
   }
@@ -389,7 +566,7 @@
     let n = 0;
     for (const [dx, dy] of [[-3, -3], [3, -3], [0, 0], [-3, 3], [3, 3]]) {
       const [R, G, B] = px(cx + dx, cy + dy), mx = Math.max(R, G, B), mn = Math.min(R, G, B);
-      if (mx > 32 && mx < 130 && mx - mn < 25) n++;
+      if (mx > 32 && mx < 130 && mx - mn < 25 && !matchesTint(R,G,B,rowTint(geo,r))) n++;
     }
     return n >= 3;
   }
@@ -409,20 +586,11 @@
   }
 
   function readBoard() {
-    const { x0, y0, cell: C } = geo;
     const b = [];
     for (let r = 0; r < H; r++) {
       const row = new Array(W).fill(0);
       for (let c = 0; c < W; c++) {
-        const cx = x0 + (c + 0.5) * C, cy = y0 + (r + 0.5) * C;
-        let filled = 0;
-        for (const [dx, dy] of [[-3, -3], [3, -3], [0, 0], [-3, 3], [3, 3]]) {
-          const [R, G, B] = px(cx + dx, cy + dy), mx = Math.max(R, G, B), mn = Math.min(R, G, B);
-          // Default garbage has a solid gray center; the ghost's center is
-          // dark (only its outline is gray). Sample the center, not edges.
-          if ((mx > 90 && mx - mn > 45) || (mn > 38 && mx - mn < 20)) filled++;
-        }
-        row[c] = filled >= 3 ? 1 : 0;
+        row[c] = cellFilled(r,c) ? 1 : 0;
       }
       b.push(row);
     }
@@ -869,10 +1037,11 @@
     for (const [cx, cy] of SHAPES[p][rot]) {
       const r = by + cy, c = bx + cx;
       if (r < 0) continue;
+      const tint = rowTint(geo,r);
       let hit = 0;
       for (const [dx, dy] of [[-3, -3], [3, -3], [0, 0], [-3, 3], [3, 3]]) {
         const [R, G, B] = px(x0 + (c + 0.5) * C + dx, y0 + (r + 0.5) * C + dy);
-        if (Math.max(R, G, B) > 110 && Math.max(R, G, B) - Math.min(R, G, B) > 60 && hueToPiece(hueOf(R, G, B)) === p) hit++;
+        if (blockPixel(R,G,B,tint)) hit++;
       }
       if (hit < 3) return false;
     }
@@ -1324,7 +1493,7 @@
     let edge = 0, red = 0;
     for (let r = 0; r < H; r++) {
       const y = y0 + (r + 0.5) * C;
-      if (isWhite(x0 - 0.8 * C, y)) edge++;
+      if (frameEdge(x0 - 0.8 * C, y, 3, 0)) edge++;
       const [R, G, B] = px(x0 - 0.4 * C, y);
       if (R > 120 && R > 2 * G && R > 2 * B) red++;
     }

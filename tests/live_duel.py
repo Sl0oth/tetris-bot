@@ -233,6 +233,39 @@ def main():
             page.keyboard.press("F8")
             expect(page.locator("#tbot-controls button")).to_have_attribute("aria-pressed", "false")
             print("Unlimited:", round(fast_pps, 2), "PPS from 12 mixed drops", sample(page))
+            page.goto((ROOT / "tests/speed-board.html").as_uri() + "?reader&orange")
+            page.keyboard.press("F8")
+            page.wait_for_function("window.__tbot.state.placed >= 8", timeout=20000)
+            assert page.evaluate("window.__tbot.geo.x0") == 250
+            assert sample(page)["resyncs"] == 0
+            page.evaluate("orangeBoard = false; render()")
+            page.wait_for_function("window.__tbot.state.placed >= 12")
+            assert sample(page)["resyncs"] == 0
+            print("Orange board found past the decoy; 12 confirmed placements across the theme change.", flush=True)
+            for skin in ("darkrim", "borderless", "mono", "gradient"):
+                page.goto((ROOT / "tests/speed-board.html").as_uri() + "?reader&skin=" + skin)
+                check = page.evaluate("""() => {
+                  const b = window.__tbot;
+                  b.grabFrame(true); b.geo = b.calibrate();
+                  return b.geo && {geometry:b.geo, queue:b.readQueue(), expected:queue,
+                    current:b.detectActive()?.p};
+                }""")
+                assert check and check["queue"] == check["expected"] and check["current"] == "T", (skin, check)
+                page.keyboard.press("F8")
+                page.wait_for_function("window.__tbot.state.placed >= 12", timeout=20000)
+                assert sample(page)["resyncs"] == 0
+                assert page.evaluate("window.__tbot.state.mismatches") == 0
+                print(skin, check["geometry"], "12 confirmed pieces", flush=True)
+            page.goto((ROOT / "tests/speed-board.html").as_uri() + "?reader&skin=borderless")
+            page.evaluate("""() => {
+              ctx.clearRect(474, 75 + 9*20, 100, 140);
+              window.inputs = 0;
+              document.addEventListener('keydown', e => { if (!e.isTrusted) window.inputs++; });
+            }""")
+            page.keyboard.press("F8")
+            page.wait_for_function("window.__tbot.state.noQueue >= 2")
+            assert page.evaluate("window.inputs") == 0
+            print("Incomplete board ignored; no game inputs sent.", flush=True)
             return
 
         pages = []
