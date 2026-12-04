@@ -87,6 +87,29 @@ def set_speed(page, pps):
     slider.press("Escape")
 
 
+def check_humanness_drag(page):
+    style = page.get_by_role("slider", name="Humanness")
+    page.add_style_tag(content="input[type=range] { display:none !important }")
+    page.locator("#tbot-controls").evaluate("el => el.remove()")
+    for fullscreen in (False, True):
+        if fullscreen:
+            page.locator("canvas").evaluate("el => el.requestFullscreen()")
+        expect(style).to_be_visible()
+        box = style.bounding_box()
+        x = box["x"] + 8
+        y = box["y"] + box["height"] / 2
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(box["x"] + box["width"] * .7, y, steps=12)
+        page.mouse.up()
+        value = int(style.input_value())
+        assert 65 <= value <= 75, value
+        assert page.evaluate("window.__tbot.CFG.botPercent") == value
+        style.press("Home")
+    page.evaluate("document.exitFullscreen()")
+    expect(style).to_be_visible()
+
+
 def sample(page):
     return page.evaluate("""() => {
       const {state} = window.__tbot;
@@ -163,6 +186,7 @@ def main():
             page = browser.new_page()
             page.goto((ROOT / "tests/speed-board.html").as_uri() + "?reader")
             check_slider(page)
+            check_humanness_drag(page)
             style = page.get_by_role("slider", name="Humanness")
             expect(style).to_have_attribute("aria-valuetext", "0% bot · Mixed clears · 2.00 s/piece")
             set_speed(page, 0)

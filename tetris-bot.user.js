@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TETR.IO Zen and Private Room Bot
 // @namespace    tetris-bot
-// @version      1.5
+// @version      1.5.1
 // @description  Plays TETR.IO Zen and private rooms using on-screen board reads. The Humanness slider adjusts move timing and strategy, and a separate speed cap limits pieces per second.
 // @match        https://tetr.io/*
 // @run-at       document-start
@@ -1348,13 +1348,37 @@
     styleValue.textContent = strategyLabel(bot) + ' · ' + paceLabel(bot);
     styleSlider.setAttribute('aria-valuetext', styleValue.textContent);
   }
+  let controlsObserver;
+  function mountControls() {
+    if (!badge || window.__tbotId !== myId || !document.body) return;
+    const full = document.fullscreenElement;
+    // Replaced elements such as a fullscreen canvas cannot render children.
+    // In that case keep the same fixed controls above it in the browser's top layer.
+    const useTopLayer = full && full.matches('canvas, video, img, iframe') && 'showPopover' in badge;
+    const parent = full || document.body;
+    if (badge.parentNode !== parent) {
+      parent.appendChild(badge);
+      controlsObserver.disconnect();
+      controlsObserver.observe(parent, { childList: true });
+      controlsObserver.observe(document.documentElement, { childList: true });
+    }
+    if (useTopLayer) {
+      badge.popover = 'manual';
+      if (!badge.matches(':popover-open')) badge.showPopover();
+    } else if (badge.hasAttribute('popover')) {
+      badge.removeAttribute('popover');
+    }
+  }
   function status(msg) {
     if (window.__tbotId !== myId) return;
     state.msg = msg;
     if (!badge && document.body) {
       badge = document.createElement('div');
       badge.id = 'tbot-controls';
-      badge.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:2147483647;padding:5px 8px;font:12px monospace;color:white;background:#171a1eef;border:1px solid #555;border-radius:4px;user-select:none;pointer-events:auto';
+      badge.style.cssText = 'all:initial;display:block;position:fixed;inset:auto auto 8px 8px;margin:0;padding:0;border:0;width:max-content;max-width:calc(100vw - 16px);background:transparent;z-index:2147483647;pointer-events:auto';
+      const panel = document.createElement('div');
+      panel.style.cssText = 'box-sizing:border-box;padding:8px 12px;font:13px/1.4 system-ui,sans-serif;color:white;background:#171a1ef5;border:1px solid #555;border-radius:6px;user-select:none;color-scheme:dark';
+      badge.attachShadow({ mode: 'open' }).appendChild(panel);
       toggleButton = document.createElement('button');
       toggleButton.type = 'button';
       toggleButton.style.cssText = 'display:block;background:transparent;border:0;color:inherit;padding:0;font:inherit;cursor:pointer';
@@ -1386,25 +1410,31 @@
       styleSlider.min = '0';
       styleSlider.max = '100';
       styleSlider.setAttribute('aria-label', 'Humanness');
-      styleSlider.style.cssText = speedSlider.style.cssText;
+      styleSlider.style.cssText = 'width:clamp(90px,25vw,200px);height:26px;margin:0;accent-color:#65da99;cursor:pointer;touch-action:none';
       styleSlider.addEventListener('input', () => {
         CFG.botPercent = styleSlider.valueAsNumber;
         try { localStorage.setItem(STYLE_STORE, styleSlider.value); } catch { /* storage blocked */ }
         showHumanness();
       });
-      styleLabel.append('Humanness', ' · Human', styleSlider, 'Instant');
+      const heading = document.createElement('strong');
+      heading.textContent = 'Humanness';
+      styleLabel.append('Human', styleSlider, 'Instant');
       styleValue = document.createElement('output');
-      badge.append(toggleButton, styleLabel, styleValue, label);
+      panel.append(heading, styleLabel, styleValue, label, toggleButton);
       for (const type of ['pointerdown', 'mousedown', 'click']) badge.addEventListener(type, e => e.stopPropagation());
       document.getElementById(badge.id)?.remove();
-      document.body.appendChild(badge);
+      controlsObserver = new MutationObserver(() => {
+        if (window.__tbotId !== myId) controlsObserver.disconnect();
+        else if (!badge.isConnected) mountControls();
+      });
+      mountControls();
       showSpeed();
       showHumanness();
     }
     if (badge) {
       toggleButton.textContent = `BOT ${state.on ? 'ON' : 'OFF'} · ${msg}`;
       toggleButton.setAttribute('aria-pressed', String(state.on));
-      badge.style.borderColor = state.on ? '#3c6' : '#555';
+      toggleButton.style.color = state.on ? '#65da99' : 'inherit';
     }
   }
 
@@ -1473,17 +1503,18 @@
     else if (e.key === 'F9') { e.preventDefault(); e.stopPropagation(); startSetup(); }
     else if (e.key === 'F10') {
       e.preventDefault(); e.stopImmediatePropagation();
-      if (document.activeElement === speedSlider) speedSlider.blur();
+      if (speedSlider && badge?.shadowRoot.activeElement === speedSlider) speedSlider.blur();
       else speedSlider?.focus();
-    } else if (e.target === speedSlider || e.target === styleSlider) {
-      if (e.key === 'Escape') { e.preventDefault(); e.target.blur(); }
+    } else if (e.target === badge && badge.shadowRoot.activeElement?.type === 'range') {
+      if (e.key === 'Escape') { e.preventDefault(); badge.shadowRoot.activeElement.blur(); }
       e.stopImmediatePropagation();
     }
   }, true);
   window.addEventListener('keyup', e => {
     if (setup && e.isTrusted && window.__tbotId === myId) { e.preventDefault(); e.stopImmediatePropagation(); }
-    else if (e.isTrusted && window.__tbotId === myId && (e.target === speedSlider || e.target === styleSlider)) e.stopImmediatePropagation();
+    else if (e.isTrusted && window.__tbotId === myId && e.composedPath()[0]?.type === 'range' && e.target === badge) e.stopImmediatePropagation();
   }, true);
+  document.addEventListener('fullscreenchange', mountControls);
   document.addEventListener('DOMContentLoaded', () => status('off'));
 
   // debug handle

@@ -42,8 +42,8 @@ module.exports = ({ moves }) => moves.reduce((best, move, index) =>
 ## Userscript install (approved TETR.IO bots)
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/) in your browser.
-2. Create a new script, paste in [`tetris-bot.user.js`](tetris-bot.user.js), and save it.
-3. Open [tetr.io](https://tetr.io) and start Zen mode or a private custom room where everyone knows a bot is playing.
+2. Open the [userscript installer](https://github.com/Sl0oth/tetris-bot/raw/refs/heads/main/tetris-bot.user.js) and select **Install** or **Update**.
+3. Open or reload [TETR.IO](https://tetr.io). Drag the **Humanness** slider in the bottom-left corner, then start Zen mode or a private custom room where everyone knows a bot is playing.
 4. Press **F8** to turn the bot on or off. You can also click the badge in the bottom-left corner.
 
 If you've changed TETR.IO's default controls, press **F9** and press your own key for each action when asked (including rotate 180 and soft drop). The keys are saved in your browser.
