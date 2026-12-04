@@ -30,7 +30,7 @@ function newPlayer(name, seed) {
   const next = sevenBag(seed);
   return { name, role: 'BOT', board: Array.from({ length: 20 }, emptyRow), cur: next(),
     hold: null, queue: Array.from({ length: 5 }, next), next, gap: random(seed ^ 0x357af),
-    pending: [], pieces: 0, sent: 0, clears: 0, perfects: 0, last: '', out: false, hardStreak: 0 };
+    pending: [], pieces: 0, sent: 0, clears: 0, perfects: 0, last: '', out: false, b2b: -1, combo: -1 };
 }
 
 function choose(player, baseline, opponent) {
@@ -70,8 +70,29 @@ function lock(player, move) {
   player.clears += move.lines;
   player.last = perfect ? 'Perfect clear' : move.spin === 2 && move.lines ? 'T-spin' :
     ['', 'Single', 'Double', 'Triple', 'Quad'][move.lines];
-  const attack = move.spin === 2 ? 2 * move.lines : [0, 0, 1, 2, 4][move.lines];
-  return attack + (perfect ? 10 : 0);
+  return attackOf(player, move, perfect);
+}
+
+// TETR.IO multiplayer attack (Season 2 defaults): base lines, +1 per attack
+// while back-to-back, combo multiplier rounded down, and Surge: from a B2B
+// streak of 4 it stores one line per level, released when the streak breaks.
+const ALL_CLEAR = 5;   // Season 2 value; it was 10 in Season 1
+function attackOf(player, move, perfect) {
+  if (!move.lines) { player.combo = -1; return 0; }
+  player.combo++;
+  const spin = move.spin === 2 || (move.spin === 1 && move.lines);
+  const base = move.spin === 2 ? [0, 2, 4, 6][move.lines] : [0, 0, 1, 2, 4][move.lines];
+  let attack = base, surge = 0;
+  if (move.lines === 4 || spin || perfect) {
+    player.b2b++;
+    if (player.b2b >= 1) attack += 1;
+  } else {
+    if (player.b2b >= 4) surge = player.b2b;
+    player.b2b = -1;
+  }
+  const c = player.combo;
+  attack = attack ? Math.floor(attack * (1 + 0.25 * c)) : c >= 2 ? Math.floor(Math.log(1 + 1.25 * c)) : 0;
+  return attack + surge + (perfect ? ALL_CLEAR : 0);
 }
 
 // Both players lock before attacks resolve. Old garbage is canceled first.
@@ -140,8 +161,8 @@ function motion(player, move) {
     frame(45);
   }
   rot = move.rot; x = move.bx;
-  const soft = useNaturalLock(player.hardStreak, player.pending.length);
-  player.hardStreak = soft ? 0 : player.hardStreak + 1;
+  // The arena bots play at full strength but let a few pieces lock slowly.
+  const soft = useNaturalLock(0.8);
   if (soft && move.path) {
     while (y < move.by) { y++; frame(20); }
   }

@@ -75,11 +75,13 @@
       dig: -50,           // ...unless it removes holes (per line) once there are
       digFrom: 1,         //    this many rows with holes...
       burnOk: 15,         // ...or the stack is about to top out
-      burnOkFrom: 12,
+      burnOkFrom: 9,
       // Human styles: single, double, triple, Tetris. Singles only when
       // digging or stacked high; doubles are routine, Tetrises when an I comes.
       mixed: [0, -250, 140, 280, 560],
       holdI: 25,
+      tslot: 0,           // reward for a ready T-spin double slot; off until a benchmark shows it wins (600 offsets its overhang hole)
+      pressureHeight: 1,  // rows of incoming garbage counted toward stack height
       overhang: -50,      // one-off cost per cell a placement covers (even if a later tuck fills it)          // keeping an I in hold
     },
   };
@@ -616,9 +618,29 @@
     return { h, holes, covered, holeRows };
   }
 
-  function evaluateB(b) {
+  // A T-spin double slot: a 3-wide gap with one more empty cell under its
+  // middle, both rows otherwise full, and an overhang on exactly one side so
+  // a T can rotate in. A T placed there clears both rows as a full T-spin.
+  function tsdSlot(b) {
+    for (let y = 1; y < H - 1; y++) {
+      const top = b[y], stem = b[y + 1];
+      if (!stem) continue;
+      for (let x = 1; x < W - 1; x++) {
+        const three = 7 << (x - 1), one = 1 << x;
+        if ((top & three) || (top | three) !== FULL) continue;
+        if ((stem & one) || (stem | one) !== FULL) continue;
+        const above = b[y - 1];
+        if ((above & one) || ((above >> (x - 1)) & 1) === ((above >> (x + 1)) & 1)) continue;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  function evaluateB(b, tspins = false) {
     const w = CFG.w, well = CFG.well, f = feats(b), h = f.h;
     let s = w.hole * f.holes + w.covered * f.covered + w.holeRow * f.holeRows;
+    if (tspins && tsdSlot(b)) s += w.tslot;
     // blocks in the well column above its floor
     s += w.wellBlock * h[well];
     // rows full except the well, counted up from the well's floor
@@ -659,7 +681,8 @@
     // When the versus meter shows imminent red garbage, a double or triple
     // can cancel attack; don't insist on preserving a Tetris-only stack.
     if (pressure && lines >= 2) return 20 * lines;
-    const fa = feats(a), maxh = Math.max(...fa.h);
+    // Incoming garbage is about to raise the stack: count it toward height.
+    const fa = feats(a), maxh = Math.max(...fa.h) + CFG.w.pressureHeight * pressure;
     if (maxh >= CFG.w.burnOkFrom) return CFG.w.burnOk * lines;
     if (fa.holeRows >= CFG.w.digFrom) { const fb = feats(b); if (fb.holes < fa.holes) return CFG.w.dig * lines; }
     return style === 'mixed' ? CFG.w.mixed[1] : CFG.w.burn;
@@ -718,13 +741,14 @@
   // hunt and no discount on later clears. It burns lines only to dig, to
   // survive a tall stack, or to cancel incoming garbage.
   // `style` 'mixed' (human styles): doubles and triples count as real clears.
-  function bestMoveB(b, cur, hold, queue, canHold = true, start = null, pressure = 0, vary = false, style = null) {
+  // `limits` ({ depth, beam }) narrows the lookahead for weaker skill levels.
+  function bestMoveB(b, cur, hold, queue, canHold = true, start = null, pressure = 0, vary = false, style = null, limits = null) {
     const w = CFG.w, tetrisOnly = style === 'tetris';
     const finish = !style && perfectClearMove(b, cur, hold, queue, canHold, start, pressure);
     if (finish) return { ...finish, score: w.perfectClear };
     let beam = [{ b, cur, hold, qi: 0, acc: 0, first: null }];
     let last = null;
-    const depth = Math.min(CFG.depth, 1 + queue.length);
+    const depth = Math.min(limits?.depth ?? CFG.depth, 1 + queue.length), width = limits?.beam ?? CFG.beam;
     for (let d = 0; d < depth; d++) {
       const kids = new Map();
       for (const n of beam) {
@@ -737,7 +761,7 @@
             const attackValue = clearValue > 0 && !tetrisOnly ? clearValue / (1 + 0.18 * d) : clearValue;
             const acc = n.acc + attackValue + w.overhang * a.over;
             const qi = n.qi + o.qUsed;
-            const score = acc + evaluateB(a.board) + (o.hold === 'I' ? w.holdI : 0);
+            const score = acc + evaluateB(a.board, !style) + (o.hold === 'I' ? w.holdI : 0);
             const key = a.board.join(',') + o.hold + qi;
             const old = kids.get(key);
             if (old && old.score >= score) continue;
@@ -749,7 +773,7 @@
         }
       }
       if (!kids.size) break;
-      beam = [...kids.values()].sort((x, y) => y.score - x.score).slice(0, CFG.beam);
+      beam = [...kids.values()].sort((x, y) => y.score - x.score).slice(0, width);
       last = beam;
     }
     if (!last) return null;
@@ -776,29 +800,56 @@
   }
 
   // Array-board wrappers (screen reader / simulator use 0/1 rows).
-  function bestMove(board, cur, hold, queue, canHold = true, start = null, pressure = 0, vary = false, style = null) {
-    const m = bestMoveB(toBits(board), cur, hold, queue, canHold, start, pressure, vary, style);
+  function bestMove(board, cur, hold, queue, canHold = true, start = null, pressure = 0, vary = false, style = null, limits = null) {
+    const m = bestMoveB(toBits(board), cur, hold, queue, canHold, start, pressure, vary, style, limits);
     return m && { ...m, board: fromBits(m.board) };
   }
   function evaluate(board) { return evaluateB(toBits(board)); }
 
-  const moveTime = bot => 2000 * (1 - bot / 100);
+  // ---------------------------------------------------------------------------
+  // Skill: the Humanness slider sets how well and how fast the bot plays.
+  // `bot` is 100 minus the human percentage. Speeds follow TETR.IO Tetra
+  // League averages: about 2 pieces/s at 10% human (S to SS rank), 0.9 at
+  // 50% (around B), 0.4 at 90% (slower than the average D player).
+  //   human%, ms/piece, hard-drop share, holes/piece, second guesses/piece,
+  //   lookahead depth, beam width
+  // ---------------------------------------------------------------------------
+  const SKILL = [
+    [0,     0, 1,    0,    0,    6, 40],
+    [10,  500, 1,    0,    0.03, 6, 40],
+    [50, 1100, 0.15, 0.04, 0.12, 3, 12],
+    [90, 2500, 0,    0.10, 0.25, 1, 4],
+    [100, 3000, 0,   0.12, 0.3,  1, 4],
+  ];
+  function skill(bot) {
+    const human = 100 - bot;
+    let i = 0;
+    while (i < SKILL.length - 2 && human > SKILL[i + 1][0]) i++;
+    const a = SKILL[i], b = SKILL[i + 1], t = (human - a[0]) / (b[0] - a[0]);
+    const at = k => a[k] + (b[k] - a[k]) * t;
+    return {
+      human, moveMs: at(1), hardShare: at(2), holeRate: at(3), thinkRate: at(4),
+      limits: { depth: Math.round(at(5)), beam: Math.round(at(6)) },
+      // Perfect and good play: Tetrises, back-to-back, perfect clears and
+      // early attacks to cancel garbage. Below that: doubles and triples.
+      style: human <= 20 ? null : 'mixed',
+      label: human === 0 ? 'Perfect play' : human <= 30 ? 'Good player' : human <= 70 ? 'Decent player' : 'Bad player',
+    };
+  }
+  const moveTime = bot => skill(bot).moveMs;
   const paceLabel = bot => bot === 100 ? 'Full speed' : (moveTime(bot) / 1000).toFixed(2) + ' s/piece';
-  const strategyLabel = bot => (100 - bot) + '% human · ' + (bot === 100 ? 'Tetris only' : bot >= 90 ? 'Tetris focus' : 'Mixed clears');
+  const strategyLabel = bot => (100 - bot) + '% human · ' + skill(bot).label;
 
   function createPlanner(random = Math.random) {
     let credit = 0, threshold = 0.8 + random() * 0.4;
-    function rate(bot) {
-      // One opportunity per ten pieces on Human, twenty at the midpoint,
-      // tapering continuously to zero at the Tetris-focused setting.
-      return bot <= 50 ? 1 / (10 + bot / 5) : Math.max(0, (90 - bot) / 800);
-    }
     return {
       choose(board, piece, hold, queue, canHold, pose, bot, pressure = 0) {
-        // Instant (0% human) is the pure Tetris stacker; nothing human remains.
-        if (bot >= 90) return bestMove(board, piece, hold, queue, canHold, pose, pressure, false, bot === 100 ? 'tetris' : null);
-        const bits = toBits(board), before = feats(bits);
-        const due = !pressure && credit + rate(bot) >= threshold && Math.max(...before.h) < 10;
+        const s = skill(bot), bits = toBits(board), before = feats(bits);
+        if (s.style !== 'mixed') {
+          const move = bestMove(board, piece, hold, queue, canHold, pose, pressure, false, s.style, s.limits);
+          return move && { ...move, holeGain: feats(toBits(move.board)).holes - before.holes };
+        }
+        const due = !pressure && s.holeRate > 0 && credit + s.holeRate >= threshold && Math.max(...before.h) < 10;
         if (due) {
           // A deliberate mistake: the tidiest placement that covers one cell.
           let slip = null;
@@ -818,24 +869,25 @@
         }
         // Otherwise plan ahead like a player: doubles are routine, triples
         // come up, and a Tetris is taken when an I arrives for a ready stack.
-        const move = bestMove(board, piece, hold, queue, canHold, pose, pressure, false, 'mixed');
+        const move = bestMove(board, piece, hold, queue, canHold, pose, pressure, false, 'mixed', s.limits);
         return move && { ...move, holeGain: feats(toBits(move.board)).holes - before.holes };
       },
       locked(bot, holeGain) {
-        if (bot >= 90) {
+        const rate = skill(bot).holeRate;
+        if (!rate) {
           credit = 0;
         } else if (holeGain > 0) {
           credit = 0;
           threshold = 0.8 + random() * 0.4;
         } else {
-          credit = Math.min(threshold, credit + rate(bot));
+          credit = Math.min(threshold, credit + rate);
         }
       }
     };
   }
 
   if (soloEngine) {
-    window.soloEngine = { SHAPES, bestMove, KICK_LIST, createPlanner, moveTime, paceLabel, strategyLabel, routes(board, piece, pose) {
+    window.soloEngine = { SHAPES, bestMove, KICK_LIST, createPlanner, skill, moveTime, paceLabel, strategyLabel, routes(board, piece, pose) {
       return placementsB(toBits(board), piece, pose, true);
     } };
     return;
@@ -851,7 +903,7 @@
         }))
       );
     }
-    module.exports = { CFG, SHAPES, bestMove, legalMoves, trialRoute, useNaturalLock };
+    module.exports = { CFG, SHAPES, bestMove, legalMoves, trialRoute, useNaturalLock, createPlanner, skill };
     return;
   }
 
@@ -933,10 +985,10 @@
     return { out, back };
   }
 
-  // Human styles sometimes let the lock delay run out instead of hard
-  // dropping. Instant (deliberate = false) always hard drops.
-  function useNaturalLock(streak, pressure, deliberate = true) {
-    return deliberate && (streak >= 2 || (!pressure && Math.random() < 0.22));
+  // Weaker skill levels let the lock delay run out instead of hard dropping:
+  // a good player always hard drops, a bad one never does.
+  function useNaturalLock(hardShare) {
+    return hardShare < 1 && Math.random() >= hardShare;
   }
 
   async function perform(move, q, naturalLock, trial, turnStart, bot) {
@@ -976,10 +1028,7 @@
       }
     }
     if (!state.on || window.__tbotId !== myId) return false;
-    if (!naturalLock && (bot === 100 || state.hardStreak < 2)) {
-      // Count the input immediately. A lost preview read must never grant
-      // another hard drop, even across a resync or pause.
-      state.hardStreak++;
+    if (!naturalLock) {
       await tap('drop');
       return 'hard';
     }
@@ -1010,9 +1059,6 @@
   // running averages (ms) of each phase of a turn: read, search, keys, wait for the queue
   const P = state.perf = { n: 0, read: 0, search: 0, keys: 0, wait: 0, turn: 0 };
   const planner = createPlanner();
-  const thoughtInterval = () => 5 + Math.floor(Math.random() * 6);
-  let untilThought = thoughtInterval();
-  state.hardStreak = 0;
   state.dropCounts = { soft: 0, hard: 0, alternate: 0, reconsidered: 0 };
   function perf(a, b, c, d, e) {
     const k = Math.min(++P.n, 50), f = (o, v) => P[o] += (v - P[o]) / k;
@@ -1214,9 +1260,11 @@
         if (!move) { status('no move'); state.cur = null; await sleep(300); continue; }
 
         if (!state.on || window.__tbotId !== myId) break;
-        const trial = bot < 100 && untilThought <= 1 && !move.lines && !move.spin && move.score !== CFG.w.perfectClear
+        // Second guesses and slow locks come with the skill level.
+        const level = skill(bot);
+        const trial = Math.random() < level.thinkRate && !move.lines && !move.spin && move.score !== CFG.w.perfectClear
           ? trialRoute(board, move, move.useHold ? null : state.curPos, pressure) : null;
-        const natural = useNaturalLock(state.hardStreak, pressure, bot < 100);
+        const natural = useNaturalLock(level.hardShare);
         const drop = await perform(move, q, natural, trial, state.lastPlacedAt || tA, bot);
         if (!drop) { state.cur = null; state.expected = null; continue; }
         const tD = performance.now();
@@ -1239,9 +1287,6 @@
         }
         state.lastPlacedAt = performance.now();
         planner.locked(bot, move.holeGain);
-        if (drop === 'soft') state.hardStreak = 0;
-        if (trial) untilThought = thoughtInterval();
-        else if (untilThought > 1) untilThought--;
         state.dropCounts[drop]++;
         state.placed++; state.lines += move.lines; if (move.lines === 4) state.tetrises++; else if (move.lines) state.burns++;
         state.expected = move.board;

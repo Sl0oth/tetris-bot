@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const { SHAPES, createPlanner, routes, KICK_LIST, moveTime, paceLabel, strategyLabel } = window.soloEngine;
+  const { SHAPES, createPlanner, routes, KICK_LIST, skill, moveTime, paceLabel, strategyLabel } = window.soloEngine;
   const ctx = document.querySelector('canvas').getContext('2d');
   const slider = document.querySelector('#style'), pace = document.querySelector('#pace');
   const mode = document.querySelector('#mode'), stats = document.querySelector('#stats');
@@ -9,7 +9,7 @@
   const emptyRow = () => Array(10).fill(0);
   const spawn = () => ({ rot:0, bx:3, by:-2 });
   let board, piece, pose, hold, held, queue, bag, human, over, turn, planner;
-  let pieces, lines, hardStreak, lastDrop, nextDoubt, groundedAt, nextGravity, manualStart, manualCount, manualMs;
+  let pieces, lines, lastDrop, nextDoubt, groundedAt, nextGravity, manualStart, manualCount, manualMs;
   function next() {
     if (!bag.length) {
       bag = Object.keys(SHAPES);
@@ -50,7 +50,6 @@
     while (board.length < 20) board.unshift(emptyRow());
     if (human) { manualCount++; manualMs += now - manualStart; manualStart = now; nextGravity = now + 600; }
     else if (turn) planner.locked(turn.bot, turn.holeGain);
-    hardStreak = kind === 'hard' ? hardStreak + 1 : 0;
     pieces++; lastDrop = kind; piece = pull(); pose = spawn(); held = false; groundedAt = null; turn = null;
     over = !fits(pose); report();
   }
@@ -113,8 +112,8 @@
     const move = planner.choose(board, piece, hold, queue, !held, pose, bot);
     if (!move) { over = true; report(); return; }
     if (move.useHold) swap();
-    const deliberate = bot < 100;
-    const doubt = deliberate && pieces >= nextDoubt && !move.lines && board.slice(0,10).every(r => r.every(v => !v));
+    const level = skill(bot), deliberate = bot < 100;
+    const doubt = level.thinkRate > 0 && pieces >= nextDoubt && !move.lines && board.slice(0,10).every(r => r.every(v => !v));
     const { staged, path } = deliberate ? stage(move, doubt) : { staged:pose, path:move.path };
     const steps = [];
     let pos = pose, total = 0;
@@ -123,14 +122,15 @@
     if (staged.bx !== pos.bx) add({ ...pos, bx:staged.bx }, 1);
     descend(staged.by);
     if (staged.rot !== pos.rot) add(staged, 1.35);
-    if (doubt && staged.by > pose.by) nextDoubt = pieces + 4 + Math.floor(Math.random()*5);
+    // Second guesses come about as often as the skill level's rate.
+    if (doubt && staged.by > pose.by) nextDoubt = pieces + Math.max(2, Math.round((0.6 + Math.random()*0.8) / level.thinkRate));
     // A longer beat after the approach makes the change of direction visible.
     total += doubt ? 3 : 1.3;
     for (const [key,rot,bx,by] of path) {
       if (key === 'soft') descend(by);
       else add({ rot,bx,by }, key === 'left' || key === 'right' ? 1 : 1.35);
     }
-    const soft = deliberate && (hardStreak >= 2 || Math.random() < .22);
+    const soft = level.hardShare < 1 && Math.random() >= level.hardShare;
     if (soft) descend(move.by);
     total += soft ? 1 : 2;
     for (const step of steps) step.at /= total;
@@ -165,7 +165,7 @@
     planner = createPlanner();
     bag = []; board = Array.from({ length:20 },emptyRow); piece = next(); queue = Array.from({ length:5 },next);
     pose = spawn(); hold = null; held = false; human = false; over = false; turn = null;
-    pieces = lines = hardStreak = manualCount = manualMs = 0; nextDoubt = 3; lastDrop = ''; groundedAt = null;
+    pieces = lines = manualCount = manualMs = 0; nextDoubt = 3; lastDrop = ''; groundedAt = null;
     report(); draw();
   }
   function switchMode() {

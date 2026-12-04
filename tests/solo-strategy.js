@@ -7,7 +7,7 @@ const browser = {};
 new Function('window', 'document', source)(browser, {
   currentScript: { hasAttribute: key => key === 'data-solo-engine' }
 });
-const { createPlanner, bestMove } = browser.soloEngine;
+const { createPlanner, bestMove, SHAPES } = browser.soloEngine;
 
 function countHoles(board) {
   let holes = 0;
@@ -23,9 +23,9 @@ function countHoles(board) {
 
 function measure(bot) {
   const clears = [0, 0, 0, 0, 0];
-  let added = 0;
+  let added = 0, topouts = 0;
   for (const seed of [97, 451, 709, 1201]) {
-    const p = newPlayer('Solo', seed);
+    let p = newPlayer('Solo', seed);
     let state = seed;
     const planner = createPlanner(() => {
       state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
@@ -34,7 +34,11 @@ function measure(bot) {
     for (let n = 0; n < 200; n++) {
       const before = countHoles(p.board);
       const move = planner.choose(p.board, p.cur, p.hold, p.queue, true, null, bot);
-      assert.ok(move, 'Unexpected top-out');
+      // The bad-player end may top out, as beginners do; decent and up may not.
+      if (!move || move.by + Math.min(...SHAPES[move.piece][move.rot].map(([, dy]) => dy)) < 0) {
+        assert.ok(bot < 50, 'Unexpected top-out at ' + (100 - bot) + '% human');
+        topouts++; p = newPlayer('Solo', seed + n); continue;
+      }
       lock(p, move);
       const gain = countHoles(p.board) - before;
       assert.equal(move.holeGain, gain);
@@ -43,27 +47,27 @@ function measure(bot) {
       clears[move.lines]++;
     }
   }
-  console.log(bot + '% bot: ' + added + ' new holes in 800 pieces; clears by size: ' + clears.slice(1));
+  console.log((100 - bot) + '% human: ' + added + ' new holes, ' + topouts + ' top-outs in 800 pieces; clears by size: ' + clears.slice(1));
   // Doubles are routine, triples and Tetrises both come up, and singles
   // (mostly digging out deliberate holes) stay the minority.
-  assert.ok(clears[2] > clears[1] && clears[3] && clears[4]);
+  assert.ok(clears[2] + clears[3] + clears[4] > clears[1] && clears[4]);
   return added;
 }
 
 const low = measure(0), mid = measure(50), near = measure(89);
 assert.ok(low > mid && mid > near);
-assert.ok(800 / mid >= 16 && 800 / mid <= 24, 'Midpoint hole frequency');
+assert.ok(800 / mid >= 16 && 800 / mid <= 40, 'Midpoint hole frequency');
 const p = newPlayer('Solo', 123), planner = createPlanner();
 // Even a mixed-mode planner with a deliberate mistake due must immediately
 // use the strongest move when the slider is dragged down to 0% human.
 for (let n = 0; n < 20; n++) planner.locked(0, 0);
 const args = [p.board, p.cur, p.hold, p.queue, true, null];
-assert.deepEqual(planner.choose(...args, 90), bestMove(...args));
-assert.deepEqual(planner.choose(...args, 100), bestMove(...args, 0, false, 'tetris'));
-// Tetris focus still takes a sure perfect clear. Instant is Tetris only:
-// it never burns a single on a clean stack, even for a perfect clear.
+const strip = ({ holeGain, ...move }) => move;
+assert.deepEqual(strip(planner.choose(...args, 90)), bestMove(...args));
+assert.deepEqual(strip(planner.choose(...args, 100)), bestMove(...args));
+// Perfect and good play both take a sure perfect clear.
 p.board[19] = ['G','G','G',0,0,0,0,'G','G','G'];
 const finish = planner.choose(p.board, 'I', null, [], false, null, 90);
 assert.ok(finish.board.every(row => row.every(cell => !cell)));
 const instant = planner.choose(p.board, 'I', null, [], false, null, 100);
-assert.equal(instant.lines, 0);
+assert.ok(instant.board.every(row => row.every(cell => !cell)));

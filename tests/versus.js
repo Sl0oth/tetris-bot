@@ -26,7 +26,7 @@ const p = newPlayer('pc', 5);
 p.board[19] = ['G','G','G',0,0,0,0,'G','G','G'];
 const m = bestMove(p.board, 'I', null, [], false);
 assert.equal(m.lines, 1);
-assert.equal(lock(p, m), 10);
+assert.equal(lock(p, m), 5);   // TETR.IO Season 2 all clear
 assert.equal(p.perfects, 1);
 assert.ok(p.board.every(row => row.every(cell => !cell)));
 
