@@ -10,7 +10,7 @@ The versus search gives earlier attacks more weight. On a stack up to four rows 
 
 Open [solo practice](solo.html) in Brave. The **Humanness** slider defaults to Human on the left, about two seconds per piece. Watch the approach, pause, turn and final drop. Some pieces line up in a provisional lane near the stack before changing columns. The right end runs at full speed. **Play myself (F8)** hands you the current piece and shows your average placement time. Press F8 again to return control to the bot.
 
-Below 90% bot, solo practice takes singles, doubles and triples and occasionally covers an empty cell. On a low stack it aims for one new hole about every ten pieces at the human end and every twenty at the midpoint. At 90% it switches to the lookahead search for Tetrises and perfect clears. At 100% it plays the selected move immediately, with no deliberate mistakes or second guesses. The practice slider belongs to the offline board. The Tampermonkey panel has its own speed control.
+The solo board and TETR.IO panel share the same **Humanness** scale. Below 90% bot, the planner takes singles, doubles and triples and occasionally covers an empty cell. On a low stack it aims for one new hole about every ten pieces at the Human end and every twenty at the midpoint. At 90% it switches to the lookahead search for Tetrises and perfect clears. At 100% it skips deliberate pauses and second guesses.
 
 For a private duel when ready, run the following with Brave, Python and Playwright installed:
 
@@ -50,7 +50,7 @@ If you've changed TETR.IO's default controls, press **F9** and press your own ke
 
 Drag **Speed** on the bottom-left BOT panel to change the pace during a game. New profiles start at **2 pieces per second**. The slider runs from 0.25 to 20 in quarter-piece steps, with **Unlimited** at the far right. Each browser profile remembers its own cap. **F10** focuses the slider, the arrow keys adjust it, and **Escape** returns focus to the game. Search and input time can reduce the actual rate. Gravity continues while the bot waits.
 
-Each bot can hard-drop at most twice in a row. It then uses Down and waits for a confirmed natural lock. It can also choose Down earlier. With room to maneuver and no incoming garbage, it sometimes tries another orientation and column, pauses briefly, and changes its mind before landing. After 9–18 confirmed placements it also looks for a slightly lower-scoring move that lands differently. It defers that choice when the stack is high, garbage is incoming, or it sees a perfect clear.
+Drag **Humanness** from **Human** (about two seconds per piece) to **Instant**. The bot spaces out its movements and can briefly try another orientation before committing. Your browser remembers the setting. The separate **Speed** cap still applies at every setting. Select **Unlimited** and **Instant** for the fastest play. After two consecutive hard drops the bot uses Down and waits for the game's lock delay.
 
 Recommended TETR.IO settings:
 - **Config → Handling → SDF: ∞.** Tucks and spins need instant soft drop. If soft drop is slow, the bot turns them off by itself and says so on its badge.
@@ -67,7 +67,7 @@ Recommended TETR.IO settings:
 
 | File | Purpose |
 | --- | --- |
-| `tetris-bot.user.js` | The userscript (the whole bot) |
+| `tetris-bot.user.js` | Install this file in Tampermonkey to play TETR.IO Zen or private rooms. It reads the board from the screen, sends key presses, and adds the Humanness slider and speed cap to the BOT panel. |
 | `sim.js` | Offline simulator that runs the bot's own search on random 7-bag games: `node sim.js [pieces] [seeds] [jsonOverrides]`. Set `NOISE=0.03` to misplace 3% of moves, or `MESSY=8` to start on 8 rows of junk. |
 | `devrun.py` | Injects the script into a Brave/Chrome started with `--remote-debugging-port=9222`, the same way Tampermonkey would, then reloads tetr.io |
 | `hotreload.py` | Re-runs the script in the open page without reloading it |

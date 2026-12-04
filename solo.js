@@ -1,6 +1,6 @@
 'use strict';
 (() => {
-  const { SHAPES, createPlanner, routes, KICK_LIST } = window.soloEngine;
+  const { SHAPES, createPlanner, routes, KICK_LIST, moveTime, paceLabel, strategyLabel } = window.soloEngine;
   const ctx = document.querySelector('canvas').getContext('2d');
   const slider = document.querySelector('#style'), pace = document.querySelector('#pace');
   const mode = document.querySelector('#mode'), stats = document.querySelector('#stats');
@@ -64,11 +64,10 @@
     for (const [dx,dy] of SHAPES[piece][pose.rot]) cell(pose.bx+dx,floor+dy,'#34433d');
     for (const [dx,dy] of SHAPES[piece][pose.rot]) cell(pose.bx+dx,pose.by+dy,colors[piece]);
   }
-  function moveTime() { return 2000 * (1 - slider.valueAsNumber / 100); }
   function showPace() {
-    pace.textContent = moveTime() ? (moveTime()/1000).toFixed(2) + ' s/piece' : 'Full speed';
     const bot = slider.valueAsNumber;
-    document.querySelector('#strategy').textContent = bot + '% bot · ' + (bot >= 90 ? 'Tetris focus' : 'Mixed clears');
+    pace.textContent = paceLabel(bot);
+    document.querySelector('#strategy').textContent = strategyLabel(bot);
     slider.setAttribute('aria-valuetext', pace.textContent);
   }
   try {
@@ -141,7 +140,7 @@
     if (!over && !human) {
       if (!turn) plan(now);
       if (turn) {
-        const ms = moveTime();
+        const ms = moveTime(slider.valueAsNumber);
         turn.progress += ms ? Math.min(80, now-turn.last)/ms : 1;
         turn.last = now;
         while (turn.i < turn.steps.length && turn.steps[turn.i].at <= turn.progress) pose = turn.steps[turn.i++].p;

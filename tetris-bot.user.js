@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         TETR.IO Zen and Private Room Bot
 // @namespace    tetris-bot
-// @version      1.4
-// @description  Plays TETR.IO Zen and private rooms: Tetrises, garbage recovery, tucks/spins, hold and five-piece lookahead. Toggle F8, speed F10.
+// @version      1.5
+// @description  Plays TETR.IO Zen and private rooms using on-screen board reads. The Humanness slider adjusts move timing and strategy, and a separate speed cap limits pieces per second.
 // @match        https://tetr.io/*
 // @run-at       document-start
 // @grant        none
@@ -32,6 +32,7 @@
   const CFG = {
     toggleKey: 'F8',
     maxPps: 2,          // initial pieces per second cap; saved settings override it
+    botPercent: 0,      // Humanness slider: Human (0) to Instant (100)
     keyHoldMs: 0,       // how long each key is held down (0 = one event-loop turn; TETR.IO still sees every tap)
     keyGapMs: 0,        // gap between key presses
     shiftTimeoutMs: 1500,
@@ -766,57 +767,62 @@
   }
   function evaluate(board) { return evaluateB(toBits(board)); }
 
-  if (soloEngine) {
-    function createPlanner(random = Math.random) {
-      let credit = 0, threshold = 0.8 + random() * 0.4;
-      function rate(bot) {
-        // One opportunity per ten pieces on Human, twenty at the midpoint,
-        // tapering continuously to zero at the Tetris-focused setting.
-        return bot <= 50 ? 1 / (10 + bot / 5) : Math.max(0, (90 - bot) / 800);
-      }
-      return {
-        choose(board, piece, hold, queue, canHold, pose, bot) {
-          if (bot >= 90) return bestMove(board, piece, hold, queue, canHold, pose);
-          const bits = toBits(board), before = feats(bits);
-          const due = credit + rate(bot) >= threshold && Math.max(...before.h) < 10;
-          let best = null, slip = null;
-          for (const option of turnOptions(piece, hold, queue, 0, canHold)) {
-            const moves = placementsB(bits, option.piece, option.useHold ? null : pose, true);
-            for (const m of moves) {
-              const f = feats(m.board), height = Math.max(...f.h);
-              const gain = f.holes - before.holes;
-              let roughness = 0;
-              for (let x = 1; x < W; x++) roughness += (f.h[x] - f.h[x-1]) ** 2;
-              // Here every column is usable and even a single is worth taking.
-              const score = 85 * m.lines + (bot / 90) * 12 * m.lines ** 2
-                - 900 * f.holes - 12 * f.covered - 4 * roughness - 6 * height
-                - m.path.length;
-              const canSlip = due && gain === 1 && height < 11;
-              const improvesBest = !best || score > best.score;
-              const improvesSlip = canSlip && (!slip || score > slip.score);
-              if (improvesBest || improvesSlip) {
-                const choice = { ...option, ...m, score, holeGain:gain, holdAfter:option.hold };
-                if (improvesBest) best = choice;
-                if (improvesSlip) slip = choice;
-              }
+  const moveTime = bot => 2000 * (1 - bot / 100);
+  const paceLabel = bot => bot === 100 ? 'Full speed' : (moveTime(bot) / 1000).toFixed(2) + ' s/piece';
+  const strategyLabel = bot => bot + '% bot · ' + (bot >= 90 ? 'Tetris focus' : 'Mixed clears');
+
+  function createPlanner(random = Math.random) {
+    let credit = 0, threshold = 0.8 + random() * 0.4;
+    function rate(bot) {
+      // One opportunity per ten pieces on Human, twenty at the midpoint,
+      // tapering continuously to zero at the Tetris-focused setting.
+      return bot <= 50 ? 1 / (10 + bot / 5) : Math.max(0, (90 - bot) / 800);
+    }
+    return {
+      choose(board, piece, hold, queue, canHold, pose, bot, pressure = 0) {
+        if (bot >= 90) return bestMove(board, piece, hold, queue, canHold, pose, pressure);
+        const bits = toBits(board), before = feats(bits);
+        const due = !pressure && credit + rate(bot) >= threshold && Math.max(...before.h) < 10;
+        let best = null, slip = null;
+        for (const option of turnOptions(piece, hold, queue, 0, canHold)) {
+          const moves = placementsB(bits, option.piece, option.useHold ? null : pose, true);
+          for (const m of moves) {
+            const f = feats(m.board), height = Math.max(...f.h);
+            const gain = f.holes - before.holes;
+            let roughness = 0;
+            for (let x = 1; x < W; x++) roughness += (f.h[x] - f.h[x-1]) ** 2;
+            // Here every column is usable and even a single is worth taking.
+            const score = 85 * m.lines + (bot / 90) * 12 * m.lines ** 2
+              - 900 * f.holes - 12 * f.covered - 4 * roughness - 6 * height
+              - m.path.length;
+            const canSlip = due && gain === 1 && height < 11;
+            const improvesBest = !best || score > best.score;
+            const improvesSlip = canSlip && (!slip || score > slip.score);
+            if (improvesBest || improvesSlip) {
+              const choice = { ...option, ...m, score, holeGain:gain, holdAfter:option.hold };
+              if (improvesBest) best = choice;
+              if (improvesSlip) slip = choice;
             }
           }
-          const chosen = slip || best;
-          return chosen && { ...chosen, board:fromBits(chosen.board) };
-        },
-        locked(bot, holeGain) {
-          if (bot >= 90) {
-            credit = 0;
-          } else if (holeGain > 0) {
-            credit = 0;
-            threshold = 0.8 + random() * 0.4;
-          } else {
-            credit = Math.min(threshold, credit + rate(bot));
-          }
         }
-      };
-    }
-    window.soloEngine = { SHAPES, bestMove, KICK_LIST, createPlanner, routes(board, piece, pose) {
+        const chosen = slip || best;
+        return chosen && { ...chosen, board:fromBits(chosen.board) };
+      },
+      locked(bot, holeGain) {
+        if (bot >= 90) {
+          credit = 0;
+        } else if (holeGain > 0) {
+          credit = 0;
+          threshold = 0.8 + random() * 0.4;
+        } else {
+          credit = Math.min(threshold, credit + rate(bot));
+        }
+      }
+    };
+  }
+
+  if (soloEngine) {
+    window.soloEngine = { SHAPES, bestMove, KICK_LIST, createPlanner, moveTime, paceLabel, strategyLabel, routes(board, piece, pose) {
       return placementsB(toBits(board), piece, pose, true);
     } };
     return;
@@ -914,26 +920,41 @@
     return { out, back };
   }
 
-  function useNaturalLock(streak, pressure) {
-    return streak >= 2 || (!pressure && Math.random() < 0.30);
+  function useNaturalLock(streak, pressure, deliberate = true) {
+    return streak >= 2 || (deliberate && !pressure && Math.random() < 0.22);
   }
 
-  async function perform(move, q, naturalLock, trial) {
+  async function perform(move, q, naturalLock, trial, turnStart, bot) {
     if (move.useHold) await tap('hold');
     if (trial) {
       for (const key of trial.out) {
         if (!state.on || window.__tbotId !== myId) return false;
         await tap(key);
       }
-      await sleep(90 + Math.random() * 100);
+      await sleep(Math.min(moveTime(bot) / 5, 90 + Math.random() * 100));
       for (const key of trial.back) {
         if (!state.on || window.__tbotId !== myId) return false;
         await tap(key);
       }
       state.dropCounts.reconsidered++;
     }
-    for (const [name, rot, bx, by] of move.path) {
+    // Space the airborne inputs over the turn. Finish a tuck promptly once
+    // Down has put the piece on the stack and the game's lock timer is running.
+    const softIndex = move.path.findIndex(([key]) => key === 'soft');
+    const airSteps = softIndex < 0 ? move.path.length : softIndex;
+    for (let i = 0; i <= move.path.length; i++) {
+      if (bot < 100 && i <= airSteps) {
+        const deadline = turnStart + moveTime(bot) * (i + 1) / (airSteps + 1);
+        while (performance.now() < deadline && state.cur && state.on && window.__tbotId === myId && bot === CFG.botPercent) {
+          await sleep(Math.min(40, deadline - performance.now()));
+        }
+        // Gravity can lock a piece during a pause. Re-read before sending
+        // the next input, including the extra preview shift from an empty hold.
+        if (!state.cur || bot !== CFG.botPercent || !grabFrame() || !shiftedBy(q, readQueue(), move.qUsed)) return false;
+      }
       if (!state.on || window.__tbotId !== myId) return false;
+      if (i === move.path.length) break;
+      const [name, rot, bx, by] = move.path[i];
       if (name !== 'soft') await tap(name);
       else if (!(await softDrop(move.piece, rot, bx, by))) {
         break;
@@ -973,8 +994,7 @@
 
   // running averages (ms) of each phase of a turn: read, search, keys, wait for the queue
   const P = state.perf = { n: 0, read: 0, search: 0, keys: 0, wait: 0, turn: 0 };
-  const alternateInterval = () => 9 + Math.floor(Math.random() * 10);
-  let untilAlternate = alternateInterval();
+  const planner = createPlanner();
   const thoughtInterval = () => 5 + Math.floor(Math.random() * 6);
   let untilThought = thoughtInterval();
   state.hardStreak = 0;
@@ -1174,15 +1194,17 @@
         const q = state.q;
         const tB = performance.now();
         const pressure = readGarbagePressure();
-        const move = bestMove(board, state.cur, holdKnown ? state.hold : null, q, holdKnown, state.curPos, pressure, untilAlternate <= 1);
+        const bot = CFG.botPercent;
+        const move = planner.choose(board, state.cur, holdKnown ? state.hold : null, q, holdKnown, state.curPos, bot, pressure);
         const tC = performance.now();
         if (!move) { status('no move'); state.cur = null; await sleep(300); continue; }
 
         if (!state.on || window.__tbotId !== myId) break;
-        const trial = untilThought <= 1 && !move.lines && !move.spin && move.score !== CFG.w.perfectClear
+        const trial = bot < 100 && untilThought <= 1 && !move.lines && !move.spin && move.score !== CFG.w.perfectClear
           ? trialRoute(board, move, move.useHold ? null : state.curPos, pressure) : null;
-        const drop = await perform(move, q, useNaturalLock(state.hardStreak, pressure), trial);
-        if (!drop) break;
+        const natural = useNaturalLock(state.hardStreak, pressure, bot < 100);
+        const drop = await perform(move, q, natural, trial, state.lastPlacedAt || tA, bot);
+        if (!drop) { state.cur = null; state.expected = null; continue; }
         const tD = performance.now();
         state.curPos = null;
 
@@ -1202,14 +1224,11 @@
           continue;
         }
         state.lastPlacedAt = performance.now();
+        planner.locked(bot, move.holeGain);
         if (drop === 'soft') state.hardStreak = 0;
         if (trial) untilThought = thoughtInterval();
         else if (untilThought > 1) untilThought--;
         state.dropCounts[drop]++;
-        if (move.alternate) {
-          state.dropCounts.alternate++;
-          untilAlternate = alternateInterval();
-        } else if (untilAlternate > 1) untilAlternate--;
         state.placed++; state.lines += move.lines; if (move.lines === 4) state.tetrises++; else if (move.lines) state.burns++;
         state.expected = move.board;
         if (move.useHold) state.hold = move.holdAfter;
@@ -1315,13 +1334,19 @@
   // ---------------------------------------------------------------------------
   // UI
   // ---------------------------------------------------------------------------
-  let badge = null, toggleButton, speedSlider, speedValue;
+  let badge = null, toggleButton, speedSlider, speedValue, styleSlider, styleValue;
   const unlimitedPosition = 20.25;
   function showSpeed() {
     const label = CFG.maxPps ? CFG.maxPps + ' PPS' : 'Unlimited';
     speedSlider.value = String(CFG.maxPps || unlimitedPosition);
     speedSlider.setAttribute('aria-valuetext', label);
     speedValue.textContent = label;
+  }
+  function showHumanness() {
+    const bot = CFG.botPercent;
+    styleSlider.value = String(bot);
+    styleValue.textContent = strategyLabel(bot) + ' · ' + paceLabel(bot);
+    styleSlider.setAttribute('aria-valuetext', styleValue.textContent);
   }
   function status(msg) {
     if (window.__tbotId !== myId) return;
@@ -1354,11 +1379,27 @@
       });
       speedValue = document.createElement('output');
       label.append(speedSlider, speedValue);
-      badge.append(toggleButton, label);
+      const styleLabel = document.createElement('label');
+      styleLabel.style.cssText = label.style.cssText;
+      styleSlider = document.createElement('input');
+      styleSlider.type = 'range';
+      styleSlider.min = '0';
+      styleSlider.max = '100';
+      styleSlider.setAttribute('aria-label', 'Humanness');
+      styleSlider.style.cssText = speedSlider.style.cssText;
+      styleSlider.addEventListener('input', () => {
+        CFG.botPercent = styleSlider.valueAsNumber;
+        try { localStorage.setItem(STYLE_STORE, styleSlider.value); } catch { /* storage blocked */ }
+        showHumanness();
+      });
+      styleLabel.append('Humanness', ' · Human', styleSlider, 'Instant');
+      styleValue = document.createElement('output');
+      badge.append(toggleButton, styleLabel, styleValue, label);
       for (const type of ['pointerdown', 'mousedown', 'click']) badge.addEventListener(type, e => e.stopPropagation());
       document.getElementById(badge.id)?.remove();
       document.body.appendChild(badge);
       showSpeed();
+      showHumanness();
     }
     if (badge) {
       toggleButton.textContent = `BOT ${state.on ? 'ON' : 'OFF'} · ${msg}`;
@@ -1370,7 +1411,7 @@
   function toggle() {
     if (setup) return;
     state.on = !state.on;
-    if (state.on) resetTracking();
+    if (state.on) { resetTracking(); state.lastPlacedAt = 0; }
     state.cur = null; state.expected = null; state.syncFails = 0;
     status(state.on ? 'starting' : 'off');
     if (state.on) loop();
@@ -1382,6 +1423,11 @@
   // ---------------------------------------------------------------------------
   const KEY_STORE = 'tbot.keys.v1';
   const SPEED_STORE = 'tbot.maxPps.v1';
+  const STYLE_STORE = 'tbot.humanness.v1';
+  try {
+    const value = Number(localStorage.getItem(STYLE_STORE));
+    if (Number.isInteger(value) && value >= 0 && value <= 100) CFG.botPercent = value;
+  } catch { /* storage blocked: use Human */ }
   try {
     const saved = localStorage.getItem(SPEED_STORE);
     if (saved !== null && Number.isFinite(Number(saved)) && Number(saved) >= 0 && Number(saved) <= 20) CFG.maxPps = Number(saved);
@@ -1429,14 +1475,14 @@
       e.preventDefault(); e.stopImmediatePropagation();
       if (document.activeElement === speedSlider) speedSlider.blur();
       else speedSlider?.focus();
-    } else if (e.target === speedSlider) {
-      if (e.key === 'Escape') { e.preventDefault(); speedSlider.blur(); }
+    } else if (e.target === speedSlider || e.target === styleSlider) {
+      if (e.key === 'Escape') { e.preventDefault(); e.target.blur(); }
       e.stopImmediatePropagation();
     }
   }, true);
   window.addEventListener('keyup', e => {
     if (setup && e.isTrusted && window.__tbotId === myId) { e.preventDefault(); e.stopImmediatePropagation(); }
-    else if (e.isTrusted && window.__tbotId === myId && e.target === speedSlider) e.stopImmediatePropagation();
+    else if (e.isTrusted && window.__tbotId === myId && (e.target === speedSlider || e.target === styleSlider)) e.stopImmediatePropagation();
   }, true);
   document.addEventListener('DOMContentLoaded', () => status('off'));
 

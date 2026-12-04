@@ -163,6 +163,29 @@ def main():
             page = browser.new_page()
             page.goto((ROOT / "tests/speed-board.html").as_uri() + "?reader")
             check_slider(page)
+            style = page.get_by_role("slider", name="Humanness")
+            expect(style).to_have_attribute("aria-valuetext", "0% bot · Mixed clears · 2.00 s/piece")
+            set_speed(page, 0)
+            page.keyboard.press("F8")
+            page.wait_for_function("window.lockTimes.length >= 3")
+            human_gaps = page.evaluate("lockTimes.slice(1).map((t,i) => t-lockTimes[i])")
+            assert all(1900 <= gap < 3000 for gap in human_gaps), human_gaps
+            style.press("End")
+            expect(style).to_have_attribute("aria-valuetext", "100% bot · Tetris focus · Full speed")
+            start = page.evaluate("lockTimes.length")
+            page.wait_for_function("n => lockTimes.length >= n + 6", arg=start)
+            instant_gaps = page.evaluate("n => lockTimes[n+5] - lockTimes[n+1]", start)
+            assert instant_gaps / 4 < min(human_gaps) / 2
+            assert sample(page)["reconsidered"] == 0
+            page.keyboard.press("F8")
+            page.reload()
+            expect(style).to_have_attribute("aria-valuetext", "100% bot · Tetris focus · Full speed")
+            style.press("ArrowLeft")
+            expect(style).to_have_attribute("aria-valuetext", "99% bot · Tetris focus · 0.02 s/piece")
+            style.press("Escape")
+            expect(style).not_to_be_focused()
+            print("TETR.IO panel on rendered board:", human_gaps, "ms between Human locks,",
+                  round(instant_gaps / 4), "ms/piece on Instant.", flush=True)
             # Always request hard drops so only the streak cap can force a soft lock.
             page.evaluate("Math.random = () => 0.9")
             set_speed(page, 2)
