@@ -1,0 +1,28 @@
+const assert = require('assert');
+const fs = require('fs');
+const path = require('path');
+global.HTMLCanvasElement = function () {};
+HTMLCanvasElement.prototype.getContext = function () {};
+global.window = { addEventListener() {} };
+global.document = { addEventListener() {}, body: null };
+const log = console.log; console.log = () => {};
+const source = fs.readFileSync(path.join(__dirname, '..', 'tetris-bot.user.js'), 'utf8')
+  .replace('  // debug handle', '  window.__test = { lineValueB };\n  // debug handle');
+new Function(source)();
+console.log = log;
+const rise = window.__tbot.garbageRise;
+const empty = () => Array.from({ length: 20 }, () => Array(10).fill(0));
+const before = empty();
+before[17][1] = 1; before[18][2] = 1; before[19][3] = 1;
+const row = gap => Array.from({ length: 10 }, (_, x) => +(x !== gap));
+const after = before.slice(2).map(r => r.slice()).concat([row(4), row(7)]);
+assert.strictEqual(rise(before, after), 2);
+const wrong = after.map(r => r.slice()); wrong[16][0] = 1;
+assert.strictEqual(rise(before, wrong), 0);
+assert.strictEqual(rise(before, before), 0);
+const bits = Array(20).fill(0);
+assert.strictEqual(window.__test.lineValueB(2, bits, bits, 0), window.__tbot.CFG.w.burn);
+assert.strictEqual(window.__test.lineValueB(2, bits, bits, 0, 1), 40);
+assert.strictEqual(window.__test.lineValueB(1, bits, bits, 0, 1), window.__tbot.CFG.w.burn);
+assert.strictEqual(window.__test.lineValueB(4, bits, bits, 0, 1), window.__tbot.CFG.w.tetris);
+console.log('garbage shift detection passed');

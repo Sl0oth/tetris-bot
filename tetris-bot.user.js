@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TETR.IO Zen Bot
+// @name         TETR.IO Zen and Private Room Bot
 // @namespace    tetris-bot
-// @version      0.7
-// @description  Plays TETR.IO zen mode for score: clean (hole-free) stacking with a right-side well, Tetris clears, hold + 2-piece lookahead. Toggle with F8.
+// @version      0.9
+// @description  Plays TETR.IO Zen and private rooms: Tetrises, garbage recovery, tucks/spins, hold and five-piece lookahead. Toggle F8, speed F10.
 // @match        https://tetr.io/*
 // @run-at       document-start
 // @grant        none
@@ -28,8 +28,9 @@
   // ---------------------------------------------------------------------------
   const CFG = {
     toggleKey: 'F8',
-    keyHoldMs: 20,      // how long each key is held down (>= 1 frame or inputs get eaten)
-    keyGapMs: 20,       // gap between key presses
+    maxPps: 0,          // pieces per second cap; 0 means unlimited
+    keyHoldMs: 0,       // how long each key is held down (0 = one event-loop turn; TETR.IO still sees every tap)
+    keyGapMs: 0,        // gap between key presses
     shiftTimeoutMs: 1500,
     // TETR.IO default controls
     keys: {
@@ -39,7 +40,13 @@
       ccw:   { key: 'z',          code: 'KeyZ',       keyCode: 90 },
       hold:  { key: 'c',          code: 'KeyC',       keyCode: 67 },
       drop:  { key: ' ',          code: 'Space',      keyCode: 32 },
+      soft:  { key: 'ArrowDown',  code: 'ArrowDown',  keyCode: 40 },
+      flip:  { key: 'a',          code: 'KeyA',       keyCode: 65 },   // rotate 180
     },
+    use180: true,       // set false if you have no 180 key
+    softWaitMs: 1500,   // max time to hold soft drop waiting for the piece to land
+    tucks: true,        // soft drop moves (tucks/spins); turned off by itself if soft drop is slow
+    slowSoftMs: 120,    // a soft drop slower than this means SDF isn't maxed
     well: 9,            // column kept open for Tetrises
     depth: 6,           // pieces searched ahead (current + queue)
     beam: 40,           // positions kept per search level
@@ -58,12 +65,14 @@
       tall: -4,           // times (max height - tallFrom)^2
       tallFrom: 10,
       tetris: 400,
+      tspin: [0, 100, 600, 900],   // full T-spin single/double/triple
       burn: -3000,        // clearing 1-3 lines: only Tetrises allowed...
       dig: -50,           // ...unless it removes holes (per line) once there are
       digFrom: 1,         //    this many rows with holes...
       burnOk: 15,         // ...or the stack is about to top out
       burnOkFrom: 12,
-      holdI: 25,          // keeping an I in hold
+      holdI: 25,
+      overhang: -50,      // one-off cost per cell a placement covers (even if a later tuck fills it)          // keeping an I in hold
     },
   };
 
@@ -88,19 +97,29 @@
   // ---------------------------------------------------------------------------
   let off = null, offCtx = null, geo = null, frame = null;
 
-  function grabFrame() {
+  // Once the board is known only the area around it is read back (board, hold,
+  // queue, spawn rows and room for shake): a fraction of the full canvas.
+  // `frame` keeps its offset (ox, oy) inside the canvas; coordinates stay global.
+  function grabFrame(full) {
     const src = document.getElementById('pixi');
     if (!src || !src.width) return false;
     if (!off) { off = document.createElement('canvas'); offCtx = off.getContext('2d', { willReadFrequently: true }); }
     if (off.width !== src.width || off.height !== src.height) { off.width = src.width; off.height = src.height; geo = null; baseGeo = null; trustedCell = null; }
-    offCtx.clearRect(0, 0, off.width, off.height);
-    offCtx.drawImage(src, 0, 0);
-    frame = offCtx.getImageData(0, 0, off.width, off.height);
+    let x = 0, y = 0, w = off.width, h = off.height;
+    if (baseGeo && !full) {
+      const C = baseGeo.cell;
+      x = Math.max(0, Math.floor(baseGeo.x0 - 5 * C - 24)); y = Math.max(0, Math.floor(baseGeo.y0 - 3.5 * C - 24));
+      w = Math.min(off.width, Math.ceil(baseGeo.x0 + 16 * C + 24)) - x; h = Math.min(off.height, Math.ceil(baseGeo.y0 + 20 * C + 24)) - y;
+    }
+    offCtx.clearRect(x, y, w, h);
+    offCtx.drawImage(src, x, y, w, h, x, y, w, h);
+    frame = offCtx.getImageData(x, y, w, h);
+    frame.ox = x; frame.oy = y; frame.full = !(baseGeo && !full);
     return true;
   }
 
   function px(x, y) {
-    const i = ((y | 0) * frame.width + (x | 0)) * 4, d = frame.data;
+    const i = (((y | 0) - frame.oy) * frame.width + ((x | 0) - frame.ox)) * 4, d = frame.data;
     return [d[i], d[i + 1], d[i + 2]];
   }
 
@@ -114,10 +133,17 @@
   const cellOk = g => !trustedCell || Math.abs(g.cell - trustedCell) / trustedCell < 0.03;
   function calibrate() {
     if (baseGeo) { const g = trackBoard(baseGeo); if (g) return g; }
+    if (!frame.full) grabFrame(true);   // lost it: search the whole canvas
     let g = findBoard();
     if (g && !cellOk(g)) g = null;
     if (g && !trustedCell) trustedCell = g.cell;   // only the strict search sets the size
-    if (!g) { g = findBoardByBottom(); if (g && !cellOk(g)) g = null; }
+    // the loose search can lock onto the wrong shape: keep it only if the queue
+    // reads from there (or its size matches the one the strict search found)
+    if (!g) {
+      g = findBoardByBottom();
+      if (g && !cellOk(g)) g = null;
+      if (g && !trustedCell) { const keep = geo; geo = g; if (!readQueue()) g = null; geo = keep; }
+    }
     if (g) baseGeo = g;
     return g;
   }
@@ -146,24 +172,33 @@
   }
 
   function isWhite(x, y) {
-    const i = ((y | 0) * frame.width + (x | 0)) * 4, d = frame.data;
+    const i = (((y | 0) - frame.oy) * frame.width + ((x | 0) - frame.ox)) * 4, d = frame.data;
     return d[i] > 200 && d[i + 1] > 200 && d[i + 2] > 200;
   }
 
   // Score shifts of the base geometry by how well the left edge (white line,
   // board to its right) and the bottom edge line up.
+  // Shifts are tried nearest-first from where the board was last seen; a
+  // near-perfect match ends the search early (the board is usually still).
+  let lastShift = [0, 0];
+  const SHIFTS = [];
+  for (let dy = -12; dy <= 12; dy++) for (let dx = -8; dx <= 8; dx++) SHIFTS.push([dx, dy]);
   function trackBoard(b) {
     const C = b.cell, hPx = Math.round(20 * C), wPx = Math.round(10 * C);
+    const maxScore = (hPx - 4) / 2 + (wPx - 4) / 2;
+    const x1 = frame.ox + frame.width, y1 = frame.oy + frame.height;
     let best = null, bestScore = -1;
-    for (let dy = -12; dy <= 12; dy++) for (let dx = -8; dx <= 8; dx++) {
+    const [sx, sy] = lastShift;
+    const order = [[sx, sy], ...SHIFTS];
+    for (const [dx, dy] of order) {
       const lx = b.x0 - 1 + dx, top = b.y0 + dy, by = top + hPx;
-      if (lx < 4 || top < 0 || by >= frame.height || lx + wPx + 4 >= frame.width) continue;
+      if (lx < frame.ox + 4 || top < frame.oy || by >= y1 || lx + wPx + 4 >= x1) continue;
       let s = 0;
       for (let y = top + 2; y < by - 2; y += 2) if (isWhite(lx, y) && !isWhite(lx + 3, y)) s++;
       for (let x = lx + 4; x < lx + wPx; x += 2) if (isWhite(x, by) && !isWhite(x, by - 3)) s++;
-      if (s > bestScore) { bestScore = s; best = { x0: b.x0 + dx, y0: b.y0 + dy, cell: C }; }
+      if (s > bestScore) { bestScore = s; best = { x0: b.x0 + dx, y0: b.y0 + dy, cell: C }; lastShift = [dx, dy]; }
+      if (s >= maxScore * 0.95) break;
     }
-    const maxScore = (hPx - 4) / 2 + (wPx - 4) / 2;
     return bestScore >= maxScore * 0.6 ? best : null;
   }
 
@@ -198,8 +233,16 @@
       const cell = l.len / H;
       for (const r of rights) {
         if (Math.abs(r.len - l.len) > 3 || Math.abs(r.top - l.top) > 3) continue;
-        if (Math.abs((r.x - l.x) - 10.8 * cell) > 4) continue;
-        if (!best || l.len > best.len) best = l;
+        const width = r.x - l.x;
+        // Zen has a right-side meter, while an actual versus board can end
+        // directly at its right edge. Accept both frame styles.
+        if (Math.min(Math.abs(width - 10 * cell), Math.abs(width - 10.8 * cell)) > 4) continue;
+        // Versus adds a second vertical edge immediately left of the board
+        // for incoming garbage. Both edge pairs have the same dimensions;
+        // prefer the right-hand candidate at the same height and size.
+        if (!best || l.len > best.len + 3 ||
+            (Math.abs(l.len - best.len) <= 3 && Math.abs(l.top - best.top) <= 3 &&
+             l.x > best.x && l.x - best.x < 1.2 * cell)) best = l;
       }
     }
     if (!best) return null;
@@ -270,7 +313,7 @@
 
   // Find the falling piece: exactly 4 same-coloured cells near the top that
   // form that piece's shape. Returns its letter or null.
-  function detectActive() {
+  function detectActive(expectedPiece = null) {
     const { x0, y0, cell: C } = geo;
     const R0 = -3, R1 = H - 1, lab = {};
     for (let r = R0; r <= R1; r++) for (let c = 0; c < W; c++) {
@@ -304,7 +347,7 @@
     // the spawn area; anything else is a piece of the stack that happens to
     // stand alone in its colour
     for (const f of found) { f.ghost = hasGhost(f.cells); f.floating = isFloating(f.cells); }
-    const live = found.filter(f => f.ghost || f.top <= 1 || f.floating);
+    const live = found.filter(f => (!expectedPiece || f.p === expectedPiece) && (f.ghost || f.top <= 1 || f.floating));
     if (!live.length) return null;
     live.sort((a, b) => (b.ghost - a.ghost) || (a.top - b.top));
     return live[0];
@@ -320,7 +363,7 @@
     let n = 0;
     for (const [dx, dy] of [[-3, -3], [3, -3], [0, 0], [-3, 3], [3, 3]]) {
       const [R, G, B] = px(cx + dx, cy + dy), mx = Math.max(R, G, B), mn = Math.min(R, G, B);
-      if (mx > 90 && mx - mn > 45) n++;
+      if ((mx > 90 && mx - mn > 45) || (mn > 38 && mx - mn < 20)) n++;
     }
     return n >= 3;
   }
@@ -365,7 +408,9 @@
         let filled = 0;
         for (const [dx, dy] of [[-3, -3], [3, -3], [0, 0], [-3, 3], [3, 3]]) {
           const [R, G, B] = px(cx + dx, cy + dy), mx = Math.max(R, G, B), mn = Math.min(R, G, B);
-          if (mx > 90 && mx - mn > 45) filled++;
+          // Default garbage has a solid gray center; the ghost's center is
+          // dark (only its outline is gray). Sample the center, not edges.
+          if ((mx > 90 && mx - mn > 45) || (mn > 38 && mx - mn < 20)) filled++;
         }
         row[c] = filled >= 3 ? 1 : 0;
       }
@@ -373,6 +418,11 @@
     }
     // the falling piece can poke into the top rows; the bot never stacks that high
     b[0].fill(0); b[1].fill(0);
+    // nothing can float above an empty row (line clears leave none), so cells
+    // up there are overlays such as the B2B/combo badge covering column 0
+    let r = H - 1;
+    while (r >= 0 && b[r].some(v => v)) r--;
+    for (let y = r - 1; y >= 0; y--) b[y].fill(0);
     return b;
   }
 
@@ -410,36 +460,110 @@
     return true;
   }
 
-  // Hard-drop placements of `piece` (spawn rotation then shift then drop).
-  function placementsB(b, piece) {
-    const out = [], seen = new Set();
-    PIECE[piece].forEach((P, rot) => {
-      // only columns the piece can slide to from spawn without bumping the stack
-      if (!fitsS(b, P.rows, SPAWN_X, SPAWN_Y)) return;
-      let lo = SPAWN_X, hi = SPAWN_X;
-      while (lo - 1 >= P.bxMin && fitsS(b, P.rows, lo - 1, SPAWN_Y)) lo--;
-      while (hi + 1 <= P.bxMax && fitsS(b, P.rows, hi + 1, SPAWN_Y)) hi++;
-      for (let bx = lo; bx <= hi; bx++) {
-        let by = SPAWN_Y;
-        while (fitsS(b, P.rows, bx, by + 1)) by++;
-        // same cells reached by another rotation (O, S/Z/I mirrors): skip
-        const key = P.rows.map(([dy, m]) => (by + dy) * 4096 + shift(m, bx)).join(',');
-        if (seen.has(key)) continue;
-        seen.add(key);
-        const nb = b.slice();
-        let ok = true;
-        for (const [dy, m] of P.rows) { const y = by + dy; if (y < 0) { ok = false; break; } nb[y] |= shift(m, bx); }
-        if (!ok) continue;
-        let lines = 0;
-        for (let y = H - 1, w = H - 1; y >= 0; y--) {
-          if (nb[y] === FULL) { lines++; continue; }
-          nb[w--] = nb[y];
-          if (y === 0) while (w >= 0) nb[w--] = 0;
+  // SRS+ kicks as TETR.IO uses them (from TETR.IO engine re-implementations).
+  // Keyed "<from><to>", [dx, dy] with y pointing down; (0,0) is tried first.
+  const K = t => Object.fromEntries(Object.entries(t).map(([k, v]) => [k, [[0, 0], ...v]]));
+  const KICKS = K({
+    '01': [[-1,0],[-1,-1],[0,2],[-1,2]], '10': [[1,0],[1,1],[0,-2],[1,-2]], '12': [[1,0],[1,1],[0,-2],[1,-2]], '21': [[-1,0],[-1,-1],[0,2],[-1,2]],
+    '23': [[1,0],[1,-1],[0,2],[1,2]], '32': [[-1,0],[-1,1],[0,-2],[-1,-2]], '30': [[-1,0],[-1,1],[0,-2],[-1,-2]], '03': [[1,0],[1,-1],[0,2],[1,2]],
+    '02': [[0,-1],[1,-1],[-1,-1],[1,0],[-1,0]], '13': [[1,0],[1,-2],[1,-1],[0,-2],[0,-1]], '20': [[0,1],[-1,1],[1,1],[-1,0],[1,0]], '31': [[-1,0],[-1,-2],[-1,-1],[0,-2],[0,-1]],
+  });
+  const I_KICKS = K({
+    '01': [[1,0],[-2,0],[-2,1],[1,-2]], '10': [[-1,0],[2,0],[-1,2],[2,-1]], '12': [[-1,0],[2,0],[-1,-2],[2,1]], '21': [[-2,0],[1,0],[-2,-1],[1,2]],
+    '23': [[2,0],[-1,0],[2,-1],[-1,2]], '32': [[1,0],[-2,0],[1,-2],[-2,1]], '30': [[1,0],[-2,0],[1,2],[-2,-1]], '03': [[-1,0],[2,0],[2,1],[-1,-2]],
+    '02': [[0,-1]], '13': [[1,0]], '20': [[0,1]], '31': [[-1,0]],
+  });
+  // inputs: index = move code
+  const MOVES = [null, 'left', 'right', 'cw', 'ccw', 'flip', 'soft'];
+  const ROT_BY = { 3: 1, 4: 3, 5: 2 };
+  const KICK_LIST = {};   // piece -> code -> rot -> kicks
+  for (const p of Object.keys(SHAPES)) {
+    KICK_LIST[p] = {};
+    for (const code of [3, 4, 5]) KICK_LIST[p][code] = [0, 1, 2, 3].map(r => (p === 'I' ? I_KICKS : KICKS)['' + r + (r + ROT_BY[code]) % 4]);
+  }
+  // T-spin corners relative to the T's box, and the two "front" ones per rotation
+  const T_CORNERS = [[0, 0], [2, 0], [0, 2], [2, 2]];
+  const T_FRONT = [[0, 1], [1, 3], [2, 3], [0, 2]];
+
+  // BFS over (rot, bx, by) from spawn. No gravity: the piece only moves down
+  // by soft drop (instant, i.e. TETR.IO SDF = ∞; perform() waits for it anyway).
+  // Every reached state can be hard-dropped; each distinct landing keeps its
+  // shortest input path (finesse for free).
+  const BXO = 4, BYO = 6, BXN = 18, BYN = 30, NS = 4 * BYN * BXN;
+  const sSeen = new Int32Array(NS), sPrev = new Int32Array(NS), sMove = new Uint8Array(NS), sKick = new Uint8Array(NS);
+  const qR = new Int8Array(NS), qX = new Int8Array(NS), qY = new Int8Array(NS), qI = new Int32Array(NS);
+  let sGen = 0;
+  const enc = (r, x, y) => (r * BYN + y + BYO) * BXN + x + BXO;
+  const fitsP = (b, P, bx, by) => bx >= P.bxMin && bx <= P.bxMax && by >= -BYO && fitsS(b, P.rows, bx, by);
+
+  function placementsB(b, piece, start, wantPath) {
+    const Ps = PIECE[piece], nr = Ps.length, gen = ++sGen, kl = KICK_LIST[piece];
+    const r0 = start ? start.rot % nr : 0, x0 = start ? start.bx : SPAWN_X, y0 = start ? start.by : SPAWN_Y;
+    if (!fitsP(b, Ps[r0], x0, y0)) return [];
+    let head = 0, tail = 0;
+    const visit = (r, x, y, from, move, kick) => {
+      const i = enc(r, x, y);
+      if (sSeen[i] === gen) return;
+      sSeen[i] = gen; sPrev[i] = from; sMove[i] = move; sKick[i] = kick;
+      qR[tail] = r; qX[tail] = x; qY[tail] = y; qI[tail++] = i;
+    };
+    visit(r0, x0, y0, -1, 0, 0);
+    const out = [], keys = new Map();
+    const use180 = CFG.use180;
+    while (head < tail) {
+      const r = qR[head], x = qX[head], y = qY[head], i = qI[head++], P = Ps[r];
+      if (fitsP(b, P, x - 1, y)) visit(r, x - 1, y, i, 1, 0);
+      if (fitsP(b, P, x + 1, y)) visit(r, x + 1, y, i, 2, 0);
+      if (nr > 1) for (let code = 3; code <= 5; code++) {
+        if (code === 5 && !use180) continue;
+        const nrot = (r + ROT_BY[code]) % 4, NP = Ps[nrot], ks = kl[code][r];
+        for (let k = 0; k < ks.length; k++) {
+          const nx = x + ks[k][0], ny = y + ks[k][1];
+          if (fitsP(b, NP, nx, ny)) { visit(nrot, nx, ny, i, code, k); break; }
         }
-        if (lines) for (let y = 0; y < lines; y++) nb[y] = 0;
-        out.push({ rot, bx, board: nb, lines });
       }
-    });
+      let ly = y;
+      while (fitsS(b, P.rows, x, ly + 1)) ly++;
+      if (ly !== y && CFG.tucks) visit(r, x, ly, i, 6, 0);
+
+      // hard drop from here
+      let spin = 0;
+      if (piece === 'T' && ly === y && sMove[i] >= 3 && sMove[i] <= 5) {
+        const filled = ([cx, cy]) => { const X = x + cx, Y = y + cy; return X < 0 || X >= W || Y >= H || (Y >= 0 && (b[Y] >> X) & 1); };
+        const c = T_CORNERS.map(filled);
+        if (c[0] + c[1] + c[2] + c[3] >= 3) spin = (c[T_FRONT[r][0]] && c[T_FRONT[r][1]]) || sKick[i] === 4 ? 2 : 1;
+      }
+      const rows = P.rows;
+      let key = (ly + rows[0][0] + BYO) * 2 ** 40 + spin * 2 ** 46;
+      for (let j = 0; j < rows.length; j++) key += shift(rows[j][1], x) * 2 ** (10 * (3 - j));
+      if (keys.has(key)) continue;
+      keys.set(key, 1);
+      const nb = b.slice();
+      let ok = true;
+      for (const [dy, m] of rows) { const yy = ly + dy; if (yy < 0) { ok = false; break; } nb[yy] |= shift(m, x); }
+      if (!ok) continue;
+      // cells left empty right under the piece (new overhangs)
+      let over = 0;
+      for (const [dy, m] of rows) { const yy = ly + dy + 1; if (yy < H) for (let v = shift(m, x) & ~nb[yy]; v; v &= v - 1) over++; }
+      let lines = 0;
+      for (let yy = H - 1, w = H - 1; yy >= 0; yy--) {
+        if (nb[yy] === FULL) { lines++; continue; }
+        nb[w--] = nb[yy];
+        if (yy === 0) while (w >= 0) nb[w--] = 0;
+      }
+      if (lines) for (let yy = 0; yy < lines; yy++) nb[yy] = 0;
+      const pl = { rot: r, bx: x, by: ly, board: nb, lines, spin, over };
+      if (wantPath) {
+        // inputs from start to here; each step remembers the pose it leads to
+        const path = [];
+        for (let s = i; sPrev[s] >= 0; s = sPrev[s]) {
+          const rr = Math.floor(s / (BYN * BXN)), rest = s % (BYN * BXN);
+          path.push([MOVES[sMove[s]], rr, rest % BXN - BXO, Math.floor(rest / BXN) - BYO]);
+        }
+        pl.path = path.reverse();
+      }
+      out.push(pl);
+    }
     return out;
   }
 
@@ -491,9 +615,13 @@
 
   // Value of clearing `lines` going from board a to board b.
   // Tetrises only, except digging out holes or when about to top out.
-  function lineValueB(lines, a, b) {
+  function lineValueB(lines, a, b, spin, pressure = 0) {
     if (!lines) return 0;
     if (lines === 4) return CFG.w.tetris;
+    if (spin === 2) return CFG.w.tspin[lines];   // full T-spin: keeps back-to-back, strong attack
+    // When the versus meter shows imminent red garbage, a double or triple
+    // can cancel attack; don't insist on preserving a Tetris-only stack.
+    if (pressure && lines >= 2) return 20 * lines;
     const fa = feats(a), maxh = Math.max(...fa.h);
     if (maxh >= CFG.w.burnOkFrom) return CFG.w.burnOk * lines;
     if (fa.holeRows >= CFG.w.digFrom) { const fb = feats(b); if (fb.holes < fa.holes) return CFG.w.dig * lines; }
@@ -510,7 +638,8 @@
   }
 
   // Beam search over the current piece + the visible queue (with hold).
-  function bestMoveB(b, cur, hold, queue, canHold = true) {
+  // `start` = the current piece's pose when it isn't at spawn (after a resync).
+  function bestMoveB(b, cur, hold, queue, canHold = true, start = null, pressure = 0) {
     const w = CFG.w;
     let beam = [{ b, cur, hold, qi: 0, acc: 0, first: null }];
     let last = null;
@@ -520,8 +649,8 @@
       for (const n of beam) {
         if (!n.cur) continue;
         for (const o of turnOptions(n.cur, n.hold, queue, n.qi, canHold)) {
-          for (const a of placementsB(n.b, o.piece)) {
-            const acc = n.acc + lineValueB(a.lines, n.b, a.board);
+          for (const a of placementsB(n.b, o.piece, d === 0 && !o.useHold ? start : null, d === 0)) {
+            const acc = n.acc + lineValueB(a.lines, n.b, a.board, a.spin, pressure) + w.overhang * a.over;
             const qi = n.qi + o.qUsed;
             const score = acc + evaluateB(a.board) + (o.hold === 'I' ? w.holdI : 0);
             const key = a.board.join(',') + o.hold + qi;
@@ -529,7 +658,7 @@
             if (old && old.score >= score) continue;
             kids.set(key, {
               b: a.board, cur: queue[qi], hold: o.hold, qi: qi + 1, acc, score,
-              first: n.first || { rot: a.rot, bx: a.bx, board: a.board, lines: a.lines, piece: o.piece, useHold: o.useHold, qUsed: o.qUsed, holdAfter: o.hold },
+              first: n.first || { rot: a.rot, bx: a.bx, by: a.by, board: a.board, lines: a.lines, spin: a.spin, path: a.path, piece: o.piece, useHold: o.useHold, qUsed: o.qUsed, holdAfter: o.hold },
             });
           }
         }
@@ -543,8 +672,8 @@
   }
 
   // Array-board wrappers (screen reader / simulator use 0/1 rows).
-  function bestMove(board, cur, hold, queue, canHold = true) {
-    const m = bestMoveB(toBits(board), cur, hold, queue, canHold);
+  function bestMove(board, cur, hold, queue, canHold = true, start = null, pressure = 0) {
+    const m = bestMoveB(toBits(board), cur, hold, queue, canHold, start, pressure);
     return m && { ...m, board: fromBits(m.board) };
   }
   function evaluate(board) { return evaluateB(toBits(board)); }
@@ -559,30 +688,79 @@
     (document.activeElement || document.body).dispatchEvent(ev);
   }
 
+  // Key events sent back to back in one task get lost (misdrops), and so do
+  // busy-waited ones: the game needs the event loop between events, so the
+  // minimum is a setTimeout(0) (~4 ms) per event.
   async function tap(name) {
     const k = CFG.keys[name];
     fire('keydown', k); await sleep(CFG.keyHoldMs);
     fire('keyup', k); await sleep(CFG.keyGapMs);
   }
 
-  // `from` = the piece's current pose if it isn't at spawn (after a resync)
-  async function perform(move, from) {
+  // Does the screen show piece `p` exactly on these board cells?
+  function showsPiece(p, rot, bx, by) {
+    if (!grabFrame() || !geo) return false;
+    const { x0, y0, cell: C } = geo;
+    for (const [cx, cy] of SHAPES[p][rot]) {
+      const r = by + cy, c = bx + cx;
+      if (r < 0) continue;
+      let hit = 0;
+      for (const [dx, dy] of [[-3, -3], [3, -3], [0, 0], [-3, 3], [3, 3]]) {
+        const [R, G, B] = px(x0 + (c + 0.5) * C + dx, y0 + (r + 0.5) * C + dy);
+        if (Math.max(R, G, B) > 110 && Math.max(R, G, B) - Math.min(R, G, B) > 60 && hueToPiece(hueOf(R, G, B)) === p) hit++;
+      }
+      if (hit < 3) return false;
+    }
+    return true;
+  }
+
+  // Soft drop: hold the key until the piece shows up where it lands (instant
+  // with SDF = ∞). Returns false if it never got there. A slow soft drop
+  // (SDF not maxed) turns tucks off: a tuck that starts mid-air misdrops.
+  async function softDrop(p, rot, bx, by) {
+    const k = CFG.keys.soft, t0 = performance.now();
+    fire('keydown', k);
+    await sleep(CFG.keyHoldMs);
+    let ok;
+    while (!(ok = showsPiece(p, rot, bx, by)) && performance.now() - t0 < CFG.softWaitMs) await sleep(8);
+    fire('keyup', k);
+    const ms = performance.now() - t0;
+    trace('soft', { ms: Math.round(ms), ok });
+    if (!ok || ms > CFG.slowSoftMs + CFG.keyHoldMs) {
+      CFG.tucks = false;
+      trace('slowSoft', { p, rot, bx, by, ms: Math.round(ms), ok });
+      console.warn('[bot] soft drop is slow: set Config > Handling > SDF to max to enable tucks/spins');
+    }
+    await sleep(CFG.keyGapMs);
+    return ok;
+  }
+
+  // Replay the search's input path (from spawn, or from the resync pose).
+  // If a soft drop never lands, hard drop right away rather than tuck mid-air.
+  async function perform(move) {
     if (move.useHold) await tap('hold');
-    const r0 = from ? from.rot : 0, x0 = from ? from.bx : SPAWN_X;
-    const dr = (move.rot - r0 + 4) % 4;
-    if (dr === 1) await tap('cw');
-    else if (dr === 2) { await tap('cw'); await tap('cw'); }
-    else if (dr === 3) await tap('ccw');
-    const dx = move.bx - x0;
-    for (let i = 0; i < Math.abs(dx); i++) await tap(dx < 0 ? 'left' : 'right');
+    for (const [name, rot, bx, by] of move.path) {
+      if (!state.on || window.__tbotId !== myId) return false;
+      if (name !== 'soft') await tap(name);
+      else if (!(await softDrop(move.piece, rot, bx, by))) break;
+    }
+    if (!state.on || window.__tbotId !== myId) return false;
     await tap('drop');
+    return true;
   }
 
   // ---------------------------------------------------------------------------
   // Main loop
   // ---------------------------------------------------------------------------
-  const state = { on: false, running: false, placed: 0, lines: 0, tetrises: 0, burns: 0, resyncs: 0, syncFails: 0, mismatches: 0, strikes: 0, blind: 0,
+  const state = { on: false, running: false, noQueue: 0, placed: 0, lines: 0, tetrises: 0, burns: 0, resyncs: 0, syncFails: 0, mismatches: 0, garbageRows: 0, blind: 0,
     everWorked: false, cur: null, curPos: null, q: null, expected: null, lastMove: null, log: [], trace: [], msg: 'off' };
+
+  // running averages (ms) of each phase of a turn: read, search, keys, wait for the queue
+  const P = state.perf = { n: 0, read: 0, search: 0, keys: 0, wait: 0, turn: 0 };
+  function perf(a, b, c, d, e) {
+    const k = Math.min(++P.n, 50), f = (o, v) => P[o] += (v - P[o]) / k;
+    f('read', b - a); f('search', c - b); f('keys', d - c); f('wait', e - d); f('turn', e - a);
+  }
 
   function trace(ev, extra) {
     state.trace.push(Object.assign({ t: Math.round(performance.now()), n: state.placed, ev }, extra));
@@ -624,7 +802,7 @@
       const sh = SHAPES[p][rot];
       const mx = Math.min(...sh.map(s => s[0])), my = Math.min(...sh.map(s => s[1]));
       const bx = c0 - mx, by = r0 - my;
-      if (key(sh.map(([x, y]) => [by + y, bx + x])) === target) return { rot, bx };
+      if (key(sh.map(([x, y]) => [by + y, bx + x])) === target) return { rot, bx, by };
     }
     return null;
   }
@@ -672,10 +850,24 @@
     state.running = true;
     try {
       while (state.on && window.__tbotId === myId) {
+        // Pace before reading the next board, so the read and search use fresh
+        // state after the wait. Small slices let F8 stop a slow cap promptly.
+        while (state.on && CFG.maxPps > 0 && state.lastPlacedAt &&
+               performance.now() - state.lastPlacedAt < 1000 / CFG.maxPps) {
+          await sleep(Math.min(50, 1000 / CFG.maxPps - (performance.now() - state.lastPlacedAt)));
+        }
+        if (!state.on || window.__tbotId !== myId) break;
         if (!grabFrame()) { status('no canvas'); await sleep(300); continue; }
         if (!geo) { geo = calibrate(); if (!geo) { status('no board found'); await sleep(500); continue; } }
         if (!state.cur) {
-          if (!readQueue()) { status('no queue (not in game?)'); geo = null; await sleep(300); continue; }
+          if (!readQueue()) {
+            status('no queue (not in game?)'); geo = null;
+            // tracking may have locked onto the wrong thing (e.g. during a top-out
+            // animation): forget it and search the whole screen again
+            if (++state.noQueue >= 3) { baseGeo = null; lastShift = [0, 0]; state.noQueue = 0; }
+            await sleep(300); continue;
+          }
+          state.noQueue = 0;
           if (!(await sync())) { status('waiting for a piece'); await sleep(100); }
           continue;
         }
@@ -683,6 +875,7 @@
         // Never stall here: gravity keeps running. Read the frame in which the new
         // piece just spawned (it's still above the board), then play from the model.
         let board;
+        const tA = performance.now();
         const seen = readNow();
         if (!state.expected) {
           // first read after a sync: the falling piece may already be inside the board
@@ -708,7 +901,15 @@
               if (b2) {
                 state.blind = 0;
                 if (countDiff(b2, board)) { state.mismatches++; trace('adoptBlind', { diff: countDiff(b2, board) }); board = b2; }
-              } else trace('blind', { k: state.blind, why: state.readFail });
+              } else {
+                // Incoming garbage can change the stack while we cannot see
+                // it. Never keep playing from an unverified model indefinitely.
+                trace('blind', { k: state.blind, why: state.readFail });
+                state.resyncs++; state.cur = null; state.expected = null;
+                status('screen unreadable, resyncing');
+                await sleep(100);
+                continue;
+              }
             }
           } else state.blind = 0;
           if (seen && countDiff(seen, board)) {
@@ -716,27 +917,42 @@
             const diff = countDiff(seen, board);
             const sure = await confirmedRead(seen);
             if (sure) {
-              state.mismatches++; state.strikes = 0;
+              const rising = garbageRise(board, seen);
+              if (rising) state.garbageRows += rising; else state.mismatches++;
               const f = b => b.map(r => r.map(v => v ? '#' : '.').join(''));
-              state.log.push({ n: state.placed, diff, last: state.lastMove, read: f(seen), exp: f(board) });
+              state.log.push({ n: state.placed, diff, rising, last: state.lastMove, read: f(seen), exp: f(board) });
               if (state.log.length > 20) state.log.shift();
-              trace('adopt', { diff });
+              trace(rising ? 'garbage' : 'adopt', { diff, rows: rising });
               board = seen;
+            } else {
+              // The board may be moving because an attack arrived. Do not
+              // execute a move planned against the old stack in that case.
+              state.resyncs++; state.cur = null; state.expected = null;
+              trace('unstableBoard', { diff });
+              continue;
             }
-          } else if (seen) state.strikes = 0;
+          }
         }
         if (frame && geo) {
-          const act = detectActive();
-          if (act && act.top <= 1 && act.p !== state.cur) { trace('curfix', { was: state.cur, now: act.p }); state.cur = act.p; }
+          // The queue determines the active piece. A disconnected four-cell
+          // group in a high stack can otherwise be mistaken for a new piece.
+          const act = detectActive(state.cur);
+          // A speed cap or a confirmation read gives gravity time to move the
+          // piece. Plan from its observed position, not the spawn position.
+          if (act && act.p === state.cur) state.curPos = poseOf(act.p, act.cells);
         }
         if (state.hold === undefined) { const h = holdFromState(readHoldState()); if (h !== undefined) state.hold = h; }  // learn hold after sync
         const holdKnown = state.hold !== undefined;
         const q = state.q;
-        const move = bestMove(board, state.cur, holdKnown ? state.hold : null, q, holdKnown);
+        const tB = performance.now();
+        const pressure = readGarbagePressure();
+        const move = bestMove(board, state.cur, holdKnown ? state.hold : null, q, holdKnown, state.curPos, pressure);
+        const tC = performance.now();
         if (!move) { status('no move'); state.cur = null; await sleep(300); continue; }
 
-        // after a resync the piece may not be at its spawn pose; holding resets it
-        await perform(move, move.useHold ? null : state.curPos);
+        if (!state.on || window.__tbotId !== myId || !(await perform(move))) break;
+        const tD = performance.now();
+        state.lastPlacedAt = tD;
         state.curPos = null;
         state.placed++; state.lines += move.lines; if (move.lines === 4) state.tetrises++; else if (move.lines) state.burns++;
         state.expected = move.board;
@@ -759,9 +975,10 @@
           continue;
         }
         state.syncFails = 0; state.everWorked = true;
+        perf(tA, tB, tC, tD, performance.now());
         state.cur = q[k - 1];
         state.q = nq;
-        status(`${state.placed} pcs · ${state.tetrises} quads · ${state.burns} non-quad clears · ${state.resyncs} resyncs`);
+        status(`${state.placed} pcs · ${state.tetrises} quads · ${state.burns} non-quad clears · ${state.resyncs} resyncs${pressure ? ' · incoming garbage' : ''}${CFG.tucks ? '' : ' · tucks OFF: set SDF to max'}`);
       }
     } catch (e) {
       console.error('[bot]', e); status('error: ' + e.message); state.on = false;
@@ -781,7 +998,7 @@
     if (!readQueue()) { state.readFail = 'queue'; return null; }
     const b = readBoard();
     // the falling piece may already be inside the visible board at high gravity
-    const act = detectActive();
+    const act = detectActive(state.cur);
     if (act) for (const [r, c] of act.cells) if (r >= 0 && r < H) b[r][c] = 0;
     if (!plausible(b)) { state.readFail = 'implausible'; return null; }
     return b;
@@ -796,6 +1013,8 @@
           geo = g;
           if (readQueue()) {
             const b = readBoard();
+            const act = detectActive(state.cur);
+            if (act) for (const [r, c] of act.cells) if (r >= 0 && r < H) b[r][c] = 0;
             if (plausible(b)) return b;
           }
         }
@@ -824,6 +1043,35 @@
     return d;
   }
 
+  // Recognize an exact upward shift followed by near-full rows. This is only
+  // diagnostic; the confirmed screen board remains the source of truth.
+  function garbageRise(before, after) {
+    for (let n = 1; n <= 8; n++) {
+      if (!after.slice(H - n).every(row => row.filter(Boolean).length >= 8)) continue;
+      let same = true;
+      for (let r = 2; r < H - n && same; r++)
+        for (let c = 0; c < W; c++) if (after[r][c] !== before[r + n][c]) { same = false; break; }
+      if (same) return n;
+    }
+    return 0;
+  }
+
+  // The versus display places a meter immediately left of the board. In
+  // Zen backfire testing, imminent rows are red. Ignore other colors and any
+  // unframed background instead of guessing at the amount or attack timing.
+  function readGarbagePressure() {
+    if (!frame || !geo) return 0;
+    const { x0, y0, cell: C } = geo;
+    let edge = 0, red = 0;
+    for (let r = 0; r < H; r++) {
+      const y = y0 + (r + 0.5) * C;
+      if (isWhite(x0 - 0.8 * C, y)) edge++;
+      const [R, G, B] = px(x0 - 0.4 * C, y);
+      if (R > 120 && R > 2 * G && R > 2 * B) red++;
+    }
+    return edge >= 12 ? red : 0;
+  }
+
   // ---------------------------------------------------------------------------
   // UI
   // ---------------------------------------------------------------------------
@@ -833,11 +1081,11 @@
     if (!badge && document.body) {
       badge = document.createElement('div');
       badge.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:2147483647;padding:4px 8px;font:12px monospace;color:#fff;background:rgba(0,0,0,.75);border:1px solid #555;border-radius:4px;cursor:pointer;user-select:none';
-      badge.title = "Click or press " + CFG.toggleKey + " to toggle, F9 to set your keys";
+      badge.title = "Click or press " + CFG.toggleKey + " to toggle, F9 for keys, F10 for speed";
       badge.addEventListener('click', toggle);
       document.body.appendChild(badge);
     }
-    if (badge) { badge.textContent = `BOT ${state.on ? "ON" : "OFF"} · ${msg} · [${CFG.toggleKey} on/off · F9 keys]`; badge.style.borderColor = state.on ? '#3c6' : '#555'; }
+    if (badge) { badge.textContent = `BOT ${state.on ? "ON" : "OFF"} · ${msg} · ${CFG.maxPps || 'unlimited'} PPS · [${CFG.toggleKey} on/off · F9 keys · F10 speed]`; badge.style.borderColor = state.on ? '#3c6' : '#555'; }
   }
 
   function toggle() {
@@ -853,8 +1101,24 @@
   // browser so it survives reloads.
   // ---------------------------------------------------------------------------
   const KEY_STORE = 'tbot.keys.v1';
+  const SPEED_STORE = 'tbot.maxPps.v1';
+  try {
+    const saved = localStorage.getItem(SPEED_STORE);
+    if (saved !== null && Number.isFinite(Number(saved)) && Number(saved) >= 0 && Number(saved) <= 20) CFG.maxPps = Number(saved);
+  } catch (e) { /* storage blocked: use unlimited */ }
+  function setSpeed() {
+    const value = window.prompt('Maximum pieces per second (0 = unlimited, 0.25–20):', String(CFG.maxPps));
+    if (value === null) return;
+    const n = Number(value.trim());
+    if (!value.trim() || !Number.isFinite(n) || (n !== 0 && (n < 0.25 || n > 20))) {
+      status('speed must be 0 or 0.25–20 PPS'); return;
+    }
+    CFG.maxPps = n;
+    try { localStorage.setItem(SPEED_STORE, String(n)); } catch (e) { /* storage blocked */ }
+    status('speed saved');
+  }
   const SETUP_STEPS = [['left', 'MOVE LEFT'], ['right', 'MOVE RIGHT'], ['cw', 'ROTATE CLOCKWISE'],
-    ['ccw', 'ROTATE COUNTER-CLOCKWISE'], ['hold', 'HOLD'], ['drop', 'HARD DROP']];
+    ['ccw', 'ROTATE COUNTER-CLOCKWISE'], ['flip', 'ROTATE 180'], ['hold', 'HOLD'], ['drop', 'HARD DROP'], ['soft', 'SOFT DROP']];
   try {
     const saved = JSON.parse(localStorage.getItem(KEY_STORE) || 'null');
     if (saved) for (const [name] of SETUP_STEPS) if (saved[name] && saved[name].code) CFG.keys[name] = saved[name];
@@ -892,6 +1156,7 @@
     }
     if (e.key === CFG.toggleKey) { e.preventDefault(); e.stopPropagation(); toggle(); }
     else if (e.key === 'F9') { e.preventDefault(); e.stopPropagation(); startSetup(); }
+    else if (e.key === 'F10') { e.preventDefault(); e.stopPropagation(); setSpeed(); }
   }, true);
   window.addEventListener('keyup', e => {
     if (setup && e.isTrusted && window.__tbotId === myId) { e.preventDefault(); e.stopImmediatePropagation(); }
@@ -899,7 +1164,7 @@
   document.addEventListener('DOMContentLoaded', () => status('off'));
 
   // debug handle
-  window.__tbot = { CFG, SHAPES, state, toggle, grabFrame, calibrate, readQueue, readHold, readHoldState, detectActive, readBoard, bestMove, evaluate,
+  window.__tbot = { CFG, SHAPES, state, toggle, grabFrame, calibrate, readQueue, readHold, readHoldState, detectActive, readBoard, bestMove, evaluate, garbageRise, readGarbagePressure,
     get geo() { return geo; }, set geo(g) { geo = g; } };
   console.log('[bot] loaded — press ' + CFG.toggleKey + ' in game');
 })();

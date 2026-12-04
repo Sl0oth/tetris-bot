@@ -30,6 +30,8 @@ function maxH(b) { for (let y = 0; y < H; y++) if (b[y].some(v => v)) return H -
 // Real-game stress: start from a messy board and misplace some moves.
 const NOISE = +(process.env.NOISE || 0);        // chance a move lands 1 column off
 const MESSY = +(process.env.MESSY || 0);        // rows of random junk (with gaps/shafts) at start
+const GARBAGE_EVERY = +(process.env.GARBAGE_EVERY || 0); // add rows every N pieces
+const GARBAGE_ROWS = +(process.env.GARBAGE_ROWS || 1);
 
 function messyBoard(rand, rows) {
   const b = empty();
@@ -60,7 +62,7 @@ function run(pieces, seed) {
   const next = bagGen(rng(seed));
   let board = MESSY ? messyBoard(rand, MESSY) : empty(), hold = null, cur = next(), queue = [next(), next(), next(), next(), next()];
   const hist = []; let shown = 0;
-  const r = { pieces: 0, quads: 0, burnEvents: 0, burnLines: 0, topouts: 0, maxHeight: 0, holeMoves: 0, ms: 0 };
+  const r = { pieces: 0, quads: 0, burnEvents: 0, burnLines: 0, topouts: 0, maxHeight: 0, holeMoves: 0, tspins: 0, tucks: 0, garbageRows: 0, ms: 0 };
   for (let i = 0; i < pieces; i++) {
     const t0 = process.hrtime.bigint();
     const m = bot.bestMove(board, cur, hold, queue);
@@ -72,7 +74,18 @@ function run(pieces, seed) {
       if (off) { m.board = off.board; m.lines = off.lines; }
     }
     board = m.board;
+    // A deterministic stress model, not a simulation of versus attack rules.
+    if (GARBAGE_EVERY > 0 && (i + 1) % GARBAGE_EVERY === 0) {
+      const gap = Math.floor(rand() * W);
+      for (let j = 0; j < GARBAGE_ROWS; j++) {
+        if (board[0].some(Boolean)) { r.topouts++; board = empty(); break; }
+        board.shift(); board.push(Array.from({ length: W }, (_, x) => x === gap ? 0 : 1));
+        r.garbageRows++;
+      }
+    }
     if (holes(board) > hb) r.holeMoves++;
+    if (m.spin === 2 && m.lines) r.tspins++;
+    if (m.path && m.path.some(s => s[0] === 'soft')) r.tucks++;
     if (m.lines === 4) r.quads++; else if (m.lines) { r.burnEvents++; r.burnLines += m.lines; }
     // advance pieces like the real game
     hold = m.holdAfter;
@@ -93,7 +106,7 @@ function run(pieces, seed) {
 
 const pieces = +process.argv[2] || 2000, seeds = +process.argv[3] || 3;
 if (process.argv[4]) { const o = JSON.parse(process.argv[4]); for (const k of ['depth', 'beam', 'well']) if (k in o) { bot.CFG[k] = o[k]; delete o[k]; } Object.assign(bot.CFG.w, o); }
-const tot = { pieces: 0, quads: 0, burnEvents: 0, burnLines: 0, topouts: 0, maxHeight: 0, holeMoves: 0, ms: 0 };
+const tot = { pieces: 0, quads: 0, burnEvents: 0, burnLines: 0, topouts: 0, maxHeight: 0, holeMoves: 0, tspins: 0, tucks: 0, garbageRows: 0, ms: 0 };
 for (let s = 1; s <= seeds; s++) {
   const r = run(pieces, s * 7919);
   for (const k in tot) tot[k] = k === 'maxHeight' ? Math.max(tot[k], r[k]) : tot[k] + r[k];
@@ -101,4 +114,4 @@ for (let s = 1; s <= seeds; s++) {
 }
 const lines = tot.quads * 4 + tot.burnLines;
 console.log(`TOTAL: ${tot.pieces} pcs, quads ${tot.quads}, burn events ${tot.burnEvents}, quad share of lines ${(100 * tot.quads * 4 / Math.max(1, lines)).toFixed(1)}%, ` +
-  `line efficiency ${(100 * lines * 10 / (tot.pieces * 4)).toFixed(1)}%, topouts ${tot.topouts}, hole-making moves ${tot.holeMoves}, max height ${tot.maxHeight}, ${(tot.ms / tot.pieces).toFixed(1)} ms/move`);
+  `line efficiency ${(100 * lines * 10 / (tot.pieces * 4)).toFixed(1)}%, topouts ${tot.topouts}, hole-making moves ${tot.holeMoves}, max height ${tot.maxHeight}, T-spins ${tot.tspins}, soft-drop moves ${tot.tucks}, ${(tot.ms / tot.pieces).toFixed(1)} ms/move`);
