@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TETR.IO Zen and Private Room Bot
 // @namespace    tetris-bot
-// @version      1.8
+// @version      1.9.18
 // @description  Plays TETR.IO Zen and private rooms using on-screen board reads. The Humanness slider adjusts move timing and strategy, and a separate speed cap limits pieces per second.
 // @match        https://tetr.io/*
 // @run-at       document-start
@@ -80,7 +80,25 @@
       // digging or stacked high; doubles are routine, Tetrises when an I comes.
       mixed: [0, -250, 140, 280, 560],
       holdI: 25,
-      tslot: 0,           // reward for a ready T-spin double slot; off until a benchmark shows it wins (600 offsets its overhang hole)
+      // Perfect play only (0%/10%). Won 31-1 (1v1) and 30-2 (battle royale)
+      // against the fixed-well bot in bench.js; see README → Benchmarks.
+      tslot: [0, 300, 700],     // best T-spin double slot on the board, by rows a T there would complete (0, 1, 2); 0 for an empty slot, or the bot farms overhang towers
+      flexWell: true,     // the well is the lowest column instead of always CFG.well
+      wellCol: [20, 0, 0, 0, 0, 0, 0, 0, 0, 20],   // with flexWell: preference per well column
+      flexReady: 15,      // with flexWell: per Tetris-ready row (replaces `ready`)
+      // Perfect play scores clears by the attack they send (attackFor), not
+      // by "Tetris or burn": T-spins, Surge and cancelling garbage all count.
+      attackModel: true,
+      atk: 100,           // per line of attack sent (or cancelled)
+      plain: -150,        // a clear that breaks back-to-back (single/double/triple)
+      spinBonus: 200,     // extra for a full T-spin clear (uses a T well; keeps the stack shape)
+      b2bAlive: 300,      // the streak is still alive at the end of the plan
+      b2bLevel: 30,       // ...per level of it (up to 8): Surge grows from level 4
+      pending: -60,       // per row of incoming garbage the plan doesn't cancel
+      dangerFrom: 9,      // stack height + incoming rows where survival comes first:
+      dangerLine: 60,     //   each cleared line is worth this, plain clears cost nothing,
+      danger: -60,        //   times (height + incoming - dangerFrom)^2 at the end of the plan,
+      dangerB2b: 0.5,     //   and the streak counts this much
       pressureHeight: 1,  // rows of incoming garbage counted toward stack height
       overhang: -50,      // one-off cost per cell a placement covers (even if a later tuck fills it)          // keeping an I in hold
     },
@@ -146,19 +164,24 @@
     state.noQueue = 0;
   }
   const cellOk = g => !trustedCell || Math.abs(g.cell - trustedCell) / trustedCell < 0.03;
+  // From either seat of a standard duel, our board is on the left. Solo
+  // and Quick Play center it. Allow a cell of shake around the midpoint.
+  // This check runs on full frames, before an opponent can become baseGeo.
+  const onPlayerSide = (left, cell) => left + W * cell / 2 <= frame.width / 2 + cell;
+  function hasQueueAt(g) {
+    const previous = geo;
+    geo = g;
+    const queue = readQueue();
+    geo = previous;
+    return !!queue;
+  }
   function calibrate() {
     if (baseGeo) { const g = trackBoard(baseGeo); if (g) return g; }
     if (!frame.full) grabFrame(true);   // lost it: search the whole canvas
     let g = findBoard();
-    if (g && !cellOk(g)) g = null;
+    if (g && (!cellOk(g) || !hasQueueAt(g))) g = null;
     if (g && !trustedCell) trustedCell = g.cell;   // only the strict search sets the size
-    // the loose search can lock onto the wrong shape: keep it only if the queue
-    // reads from there (or its size matches the one the strict search found)
-    if (!g) {
-      g = findBoardByBottom();
-      if (g && !cellOk(g)) g = null;
-      if (g && !trustedCell) { const keep = geo; geo = g; if (!readQueue()) g = null; geo = keep; }
-    }
+    if (!g) g = findBoardByBottom();
     if (g) baseGeo = g;
     return g;
   }
@@ -173,15 +196,33 @@
       for (let x = 0; x <= width; x++) {
         const on = x < width && isWhite(x, y) && !isWhite(x, y - 3);
         if (on && s < 0) s = x;
-        if (!on && s >= 0) { const L = x - s; if (L >= 100 && L <= width * 0.6) cands.push({ x: s, y, L }); s = -1; }
+        if (!on && s >= 0) {
+          const L = x - s;
+          if (L >= 100 && L <= width * 0.6 && onPlayerSide(s, L / W)) cands.push({ x: s, y, L });
+          s = -1;
+        }
       }
     }
     cands.sort((a, b) => b.L - a.L);
     for (const c of cands.slice(0, 12)) {
-      const cell = c.L / 10, y0 = Math.round(c.y - 20 * cell);
-      if (y0 < 0) continue;
-      const g = trackBoard({ x0: c.x, y0, cell });
-      if (g) return g;
+      let x0 = c.x, boardWidth = c.L;
+      // On beveled frames the horizontal floor stops short of both side
+      // walls. Measure between their inner faces one cell above the floor.
+      const sideY = c.y - Math.round(c.L / W);
+      const limit = Math.ceil(c.L / W / 2);
+      let left = c.x, right = c.x + c.L - 1;
+      while (left > Math.max(0, c.x - limit) && !isWhite(left, sideY)) left--;
+      while (right < Math.min(width - 1, c.x + c.L + limit) && !isWhite(right, sideY)) right++;
+      if (isWhite(left, sideY) && isWhite(right, sideY) &&
+          !isWhite(left + 1, sideY) && !isWhite(right - 1, sideY)) {
+        x0 = left + 1;
+        boardWidth = right - x0;
+      }
+      const cell = boardWidth / W, y0 = Math.round(c.y - H * cell);
+      if (y0 < 0 || !onPlayerSide(x0, cell)) continue;
+      const g = trackBoard({ x0, y0, cell });
+      if (!g || !cellOk(g)) continue;
+      if (hasQueueAt(g)) return g;
     }
     return null;
   }
@@ -209,8 +250,11 @@
       const lx = b.x0 - 1 + dx, top = b.y0 + dy, by = top + hPx;
       if (lx < frame.ox + 4 || top < frame.oy || by >= y1 || lx + wPx + 4 >= x1) continue;
       let s = 0;
-      for (let y = top + 2; y < by - 2; y += 2) if (isWhite(lx, y) && !isWhite(lx + 3, y)) s++;
       for (let x = lx + 4; x < lx + wPx; x += 2) if (isWhite(x, by) && !isWhite(x, by - 3)) s++;
+      // On entry the entire board slides upward. Its tall side alone can
+      // match a stale position even when the sampled floor is the nameplate.
+      if (s < (wPx - 4) / 2 * 0.35) continue;
+      for (let y = top + 2; y < by - 2; y += 2) if (isWhite(lx, y) && !isWhite(lx + 3, y)) s++;
       if (s > bestScore) { bestScore = s; best = { x0: b.x0 + dx, y0: b.y0 + dy, cell: C }; lastShift = [dx, dy]; }
       if (s >= maxScore * 0.95) break;
     }
@@ -246,6 +290,7 @@
     let best = null;
     for (const l of lefts) {
       const cell = l.len / H;
+      if (!onPlayerSide(l.x + 1, cell)) continue;
       for (const r of rights) {
         if (Math.abs(r.len - l.len) > 3 || Math.abs(r.top - l.top) > 3) continue;
         const width = r.x - l.x;
@@ -285,13 +330,17 @@
   function pieceAt(cxCells, cyCells) {
     const { x0, y0, cell: C } = geo;
     const cx = x0 + cxCells * C, cy = y0 + cyCells * C;
-    let n = 0, sr = 0, sg = 0, sb = 0;
+    let n = 0, samples = 0, sr = 0, sg = 0, sb = 0;
     for (let y = cy - 1.2 * C; y < cy + 1.2 * C; y += 2)
       for (let x = cx - 2.2 * C; x < cx + 2.2 * C; x += 2) {
         const [r, g, b] = px(x, y), mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+        samples++;
         if (mx > 110 && mx - mn > 60) { n++; sr += r; sg += g; sb += b; }
       }
     if (n < 40) return null;
+    // Four minos occupy only part of a preview slot. A nearly solid patch
+    // of color is often scenery beside a misidentified multiplayer frame.
+    if (n > 0.75 * samples) return undefined;
     return hueToPiece(hueOf(sr / n, sg / n, sb / n)) || undefined;
   }
 
@@ -318,17 +367,19 @@
     const { x0, y0, cell: C } = geo;
     const cx = x0 - 2.65 * C, cy = y0 + 2.31 * C;
     let grey = 0;
-    for (let y = cy - 1.2 * C; y < cy + 1.2 * C; y += 2)
-      for (let x = cx - 2.2 * C; x < cx + 2.2 * C; x += 2) {
+    // In a duel, the gray incoming meter borders the hold box. Only the
+    // interior can tell us that a gray held piece is actually present.
+    for (let y = cy - 0.9 * C; y < cy + 0.9 * C; y += 2)
+      for (let x = cx - 1.25 * C; x < cx + 1.25 * C; x += 2) {
         const [r, g, b] = px(x, y), mx = Math.max(r, g, b), mn = Math.min(r, g, b);
-        if (mx > 38 && mx - mn < 20) grey++;
+        if (mx > 38 && mx < 180 && mx - mn < 20) grey++;
       }
-    return grey >= 60 ? 'locked' : 'empty';
+    return grey >= 0.12 * C * C ? 'locked' : 'empty';
   }
 
   // Find the falling piece: exactly 4 same-coloured cells near the top that
   // form that piece's shape. Returns its letter or null.
-  function detectActive(expectedPiece = null) {
+  function detectActive(expectedPiece = null, lastStep = null) {
     const { x0, y0, cell: C } = geo;
     const R0 = -3, R1 = H - 1, lab = {};
     for (let r = R0; r <= R1; r++) for (let c = 0; c < W; c++) {
@@ -356,8 +407,35 @@
         }
       }
       if (comp.length === 4 && matchesShape(p, comp)) found.push({ p, cells: comp, top: Math.min(...comp.map(x => x[0])) });
+      // Above the board, scenery can touch a newly spawned piece of the
+      // same hue. Recover the spawn shape only if all four tile interiors
+      // are distinctly brighter than the rest of that connected region.
+      if (comp.length > 4 && comp.some(([r]) => r < 0)) {
+        const ranked = comp.map(([r, c]) => ({
+          r, c, brightness: Math.max(...px(x0 + (c + .5) * C, y0 + (r + .5) * C)),
+        })).sort((a, b) => b.brightness - a.brightness);
+        const threshold = ranked[4].brightness + 35;
+        if (ranked[3].brightness < threshold) continue;
+        const cells = ranked.slice(0, 4).map(({ r, c }) => [r, c]);
+        const pose = poseOf(p, cells);
+        if (!pose || pose.rot !== 0 || pose.bx !== SPAWN_X || pose.by < SPAWN_Y || pose.by > 0) continue;
+        const bright = cells.every(([r, c]) => [[.25, .25], [.75, .25], [.25, .75], [.75, .75]].every(([dx, dy]) =>
+          Math.max(...px(x0 + (c + dx) * C, y0 + (r + dy) * C)) >= threshold));
+        if (bright) found.push({ p, cells, top: Math.min(...cells.map(([r]) => r)) });
+      }
     }
     if (!found.length) return null;
+    // After a verified input the piece can still be above the board but
+    // off-center. Prefer its observed pose over a settled twin near spawn.
+    if (lastStep) {
+      const [, rot, bx, by] = lastStep;
+      const moved = found.find(f => {
+        if (f.p !== expectedPiece || f.top >= 0) return false;
+        const pose = poseOf(f.p, f.cells);
+        return pose && pose.rot === rot && pose.bx === bx && pose.by >= by;
+      });
+      if (moved) return moved;
+    }
     // the falling piece has its grey ghost straight below it, or is still in
     // the spawn area; anything else is a piece of the stack that happens to
     // stand alone in its colour
@@ -404,9 +482,16 @@
     return n >= 3;
   }
 
+  // The ghost is where the piece would land: the first spot straight down,
+  // drawn as a grey outline over the dark board. Solid gray garbage passes the
+  // gray test too, so a ghost cell must not look solid, and the search stops at
+  // the first real block (a stack piece resting on garbage has no ghost).
   function hasGhost(cells) {
+    const own = new Set(cells.map(([r, c]) => r + ',' + c));
     for (let dy = 1; dy < H; dy++) {
       if (cells.some(([r]) => r + dy >= H)) return false;
+      const moved = cells.filter(([r, c]) => !own.has((r + dy) + ',' + c));
+      if (moved.some(([r, c]) => cellFilled(r + dy, c))) return false;
       if (cells.every(([r, c]) => cellGrey(r + dy, c))) return true;
     }
     return false;
@@ -418,30 +503,116 @@
     return SHAPES[p].some(rot => norm(rot.map(([x, y]) => [y, x])) === target);
   }
 
-  function readBoard() {
+  // A gray strip of scenery can show through the hole in a garbage row.
+  // Require the same cell to be distinctly darker than all nine tiles at
+  // two heights. An ambiguous or genuinely full row still fails validation.
+  function garbageOpening(r) {
+    const { x0, y0, cell } = geo;
+    let opening = -1;
+    for (const offset of [0.5, 0.2]) {
+      const shades = Array.from({ length: W }, (_, c) => {
+        const [red, green, blue] = px(x0 + (c + 0.5) * cell, y0 + (r + offset) * cell);
+        return (red + green + blue) / 3;
+      });
+      const darkest = shades.indexOf(Math.min(...shades));
+      if (opening >= 0 && darkest !== opening) return -1;
+      if (shades.some((v, c) => c !== darkest && v - shades[darkest] < 10)) return -1;
+      opening = darkest;
+    }
+    return opening;
+  }
+
+  function readBoard(active = null) {
     const { x0, y0, cell: C } = geo;
-    const b = [];
+    const b = [], gray = [];
     for (let r = 0; r < H; r++) {
       const row = new Array(W).fill(0);
+      let grays = 0;
       for (let c = 0; c < W; c++) {
         const cx = x0 + (c + 0.5) * C, cy = y0 + (r + 0.5) * C;
-        let filled = 0;
+        let color = 0, flat = 0;
         for (const [dx, dy] of [[-3, -3], [3, -3], [0, 0], [-3, 3], [3, 3]]) {
           const [R, G, B] = px(cx + dx, cy + dy), mx = Math.max(R, G, B), mn = Math.min(R, G, B);
           // Default garbage has a solid gray center; the ghost's center is
           // dark (only its outline is gray). Sample the center, not edges.
-          if ((mx > 90 && mx - mn > 45) || (mn > 38 && mx - mn < 20)) filled++;
+          if (mx > 90 && mx - mn > 45) color++;
+          else if (mn > 38 && mx - mn < 20) flat++;
         }
-        row[c] = filled >= 3 ? 1 : 0;
+        row[c] = color + flat >= 3 ? 1 : 0;
+        if (row[c] && flat > color) { row[c] = 2; grays++; }
+        // The orange floor title can cross the stack and fill a real gap.
+        // Its narrow strokes leave background visible inside the cell.
+        if (row[c] === 1 && r >= 2 && r <= 6) {
+          const [red, green, blue] = px(cx, cy);
+          if (red >= 90 && red > green + 24 && red > blue + 24) {
+            let dark = 0;
+            for (const [dx, dy] of [[-.28, -.28], [.28, -.28], [-.28, .28], [.28, .28], [0, -.36], [0, .36]]) {
+              if (Math.max(...px(cx + dx * C, cy + dy * C)) < 90) dark++;
+            }
+            if (dark >= 2) row[c] = 0;
+          }
+        }
       }
-      b.push(row);
+      // A dim horizontal stripe behind a colored stack can complete a fake
+      // row. Actual garbage tiles have solid interiors and a lit upper edge.
+      // Only discard the gray group if it shares the dim background and
+      // several of its cells show empty space just inside their upper edges.
+      if (grays >= 6 && grays <= W - 2 && row.every(Boolean)) {
+        let darkTops = 0;
+        for (let c = 0; c < W; c++) {
+          if (row[c] !== 2) continue;
+          const x = x0 + (c + 0.5) * C;
+          const center = Math.max(...px(x, y0 + (r + 0.5) * C));
+          const top = Math.max(...px(x, y0 + (r + 0.09) * C));
+          if (center >= 60 || top > center + 8) { darkTops = 0; break; }
+          if (top < 38) darkTops++;
+        }
+        if (darkTops >= grays / 2) {
+          for (let c = 0; c < W; c++) if (row[c] === 2) row[c] = 0;
+          grays = 0;
+        }
+      }
+      b.push(row); gray.push(grays);
     }
-    // the falling piece can poke into the top rows; the bot never stacks that high
-    b[0].fill(0); b[1].fill(0);
-    // nothing can float above an empty row (line clears leave none), so cells
-    // up there are overlays such as the B2B/combo badge covering column 0
+    // Gray is garbage only in near-full rows rising from the floor (9 gray
+    // cells and a hole). Gray anywhere else is an overlay drawn over the
+    // board, such as Blitz's big translucent countdown, so it's left out.
+    // Late Quick Play rounds add solid floor rows with ten dark, beveled
+    // tiles and no garbage hole. Require both lit edges on every tile.
+    let floorStart = H;
+    while (floorStart > 0 && b[floorStart - 1].every(v => !v)) {
+      const y = y0 + (floorStart - 1) * C;
+      const solid = b[floorStart - 1].every((_, c) => {
+        const x = x0 + c * C, center = px(x + .5 * C, y + .5 * C);
+        const light = Math.max(...center);
+        if (light < 17 || light > 42 || light - Math.min(...center) > 12) return false;
+        return Math.min(...px(x + .09 * C, y + .5 * C)) >= light + 7 &&
+               Math.min(...px(x + .5 * C, y + .09 * C)) >= light + 7;
+      });
+      if (!solid) break;
+      b[--floorStart].fill(1);
+    }
+    if (floorStart < H) b.floorStart = floorStart;
+    let g = floorStart - 1;
+    while (g >= 0 && gray[g] >= 6) g--;
+    for (let r = H - 1; r > g; r--) {
+      if (gray[r] !== W) continue;
+      const hole = garbageOpening(r);
+      if (hole >= 0) b[r][hole] = 0;
+    }
+    for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) b[r][c] = b[r][c] === 1 || (b[r][c] === 2 && r > g) ? 1 : 0;
+    // Garbage can push settled blocks into the spawn rows. Remove only the
+    // observed falling piece before checking for disconnected blocks.
+    if (active) for (const [r, c] of active.cells) if (r >= 0 && r < H) b[r][c] = 0;
+    // nothing can float above an empty row (line clears leave none), so a few
+    // cells up there are overlays such as the B2B/combo badge covering column 0.
+    // A whole stack above one is a misread row (a garbage row sliding in), not
+    // an empty board: report the frame as unreadable.
     let r = H - 1;
     while (r >= 0 && b[r].some(v => v)) r--;
+    let above = 0;
+    for (let y = r - 1; y >= 0; y--) above += b[y].reduce((n, v) => n + v, 0);
+    if (above > 6) { state.badRead = { why: 'row', rows: b.map(r => r.join('')), geo: { ...geo } }; return null; }
     for (let y = r - 1; y >= 0; y--) b[y].fill(0);
     return b;
   }
@@ -579,7 +750,7 @@
       }
       let lines = 0;
       for (let yy = H - 1, w = H - 1; yy >= 0; yy--) {
-        if (nb[yy] === FULL) { lines++; continue; }
+        if (nb[yy] === FULL && b[yy] !== FULL) { lines++; continue; }
         nb[w--] = nb[yy];
         if (yy === 0) while (w >= 0) nb[w--] = 0;
       }
@@ -618,38 +789,46 @@
     return { h, holes, covered, holeRows };
   }
 
-  // A T-spin double slot: a 3-wide gap with one more empty cell under its
-  // middle, both rows otherwise full, and an overhang on exactly one side so
-  // a T can rotate in. A T placed there clears both rows as a full T-spin.
-  function tsdSlot(b) {
-    for (let y = 1; y < H - 1; y++) {
-      const top = b[y], stem = b[y + 1];
-      if (!stem) continue;
+  // The best T-spin double slot: room for a T pointing down (3 cells, plus
+  // the stem under the middle), blocks under both arms, an overhang above
+  // exactly one arm and open sky above the other, so the T can rotate in.
+  // That's a full T-spin by the 3-corner rule. Worth w.tslot[n], where n is
+  // how many of its two rows the T would complete, so the search builds slots
+  // before they're ready.
+  function tSlotValue(b, h) {
+    const ts = CFG.w.tslot;
+    let best = 0, y = 0;
+    while (y < H && !b[y]) y++;
+    for (y = Math.max(1, y + 1); y < H - 1; y++) {
+      const above = b[y - 1], top = b[y], stem = b[y + 1];
       for (let x = 1; x < W - 1; x++) {
-        const three = 7 << (x - 1), one = 1 << x;
-        if ((top & three) || (top | three) !== FULL) continue;
-        if ((stem & one) || (stem | one) !== FULL) continue;
-        const above = b[y - 1];
-        if ((above & one) || ((above >> (x - 1)) & 1) === ((above >> (x + 1)) & 1)) continue;
-        return true;
+        const three = 7 << (x - 1), arms = 5 << (x - 1), one = 1 << x;
+        if ((top & three) || (stem & one) || (stem & arms) !== arms || (above & one)) continue;
+        const l = (above >> (x - 1)) & 1, r = (above >> (x + 1)) & 1;
+        if (l === r || h[x] > H - y - 2 || h[l ? x + 1 : x - 1] > H - y - 1) continue;
+        const v = ts[((top | three) === FULL) + ((stem | one) === FULL)];
+        if (v > best) best = v;
       }
     }
-    return false;
+    return best;
   }
 
   function evaluateB(b, tspins = false) {
-    const w = CFG.w, well = CFG.well, f = feats(b), h = f.h;
+    const w = CFG.w, f = feats(b), h = f.h, flex = tspins && w.flexWell;
+    let well = CFG.well;
+    if (flex) for (let x = 0; x < W; x++) if (h[x] < h[well] || (h[x] === h[well] && w.wellCol[x] > w.wellCol[well])) well = x;
     let s = w.hole * f.holes + w.covered * f.covered + w.holeRow * f.holeRows;
-    if (tspins && tsdSlot(b)) s += w.tslot;
-    // blocks in the well column above its floor
-    s += w.wellBlock * h[well];
+    if (tspins && (w.tslot[0] || w.tslot[1] || w.tslot[2])) s += tSlotValue(b, h);
+    // blocks in the well column above its floor (a flexible well is the
+    // lowest column, so it never has any: prefer some columns instead)
+    s += flex ? w.wellCol[well] : w.wellBlock * h[well];
     // rows full except the well, counted up from the well's floor
     let ready = 0;
     for (let y = H - 1 - h[well]; y >= 0; y--) {
       if ((b[y] | (1 << well)) !== FULL || (b[y] >> well) & 1) break;
       ready++;
     }
-    s += w.ready * Math.min(ready, 4);
+    s += (flex ? w.flexReady : w.ready) * Math.min(ready, 4);
     let agg = 0, maxh = 0;
     const cols = COLS[well];
     for (let i = 0; i < cols.length; i++) {
@@ -687,6 +866,27 @@
     if (fa.holeRows >= CFG.w.digFrom) { const fb = feats(b); if (fb.holes < fa.holes) return CFG.w.dig * lines; }
     return style === 'mixed' ? CFG.w.mixed[1] : CFG.w.burn;
   }
+
+  // TETR.IO multiplayer attack (custom-room defaults), shared with the local
+  // referee: base lines, +1 per attack while back-to-back, combo multiplier
+  // rounded down, and Surge: from a B2B streak of 4 the streak's level is
+  // released as extra attack when it breaks. Returns [attack, b2b, combo].
+  const ALL_CLEAR = 5;   // Season 2 value; it was 10 in Season 1
+  function attackFor(lines, spin, perfect, b2b, combo) {
+    if (!lines) return [0, b2b, -1];
+    combo++;
+    let attack = spin === 2 ? [0, 2, 4, 6][lines] : [0, 0, 1, 2, 4][lines], surge = 0;
+    if (lines === 4 || spin || perfect) {
+      if (++b2b >= 1) attack += 1;
+    } else {
+      if (b2b >= 4) surge = b2b;
+      b2b = -1;
+    }
+    attack = attack ? Math.floor(attack * (1 + 0.25 * combo)) : combo >= 2 ? Math.floor(Math.log(1 + 1.25 * combo)) : 0;
+    return [attack + surge + (perfect ? ALL_CLEAR : 0), b2b, combo];
+  }
+
+  const stackHeight = b => { let y = 0; while (y < H && !b[y]) y++; return H - y; };
 
   // Options for one turn: place the current piece, or swap via hold.
   function turnOptions(cur, hold, queue, qi, canHold) {
@@ -742,11 +942,12 @@
   // survive a tall stack, or to cancel incoming garbage.
   // `style` 'mixed' (human styles): doubles and triples count as real clears.
   // `limits` ({ depth, beam }) narrows the lookahead for weaker skill levels.
-  function bestMoveB(b, cur, hold, queue, canHold = true, start = null, pressure = 0, vary = false, style = null, limits = null) {
-    const w = CFG.w, tetrisOnly = style === 'tetris';
+  // `chain` ({ b2b, combo }): the current back-to-back streak and combo.
+  function bestMoveB(b, cur, hold, queue, canHold = true, start = null, pressure = 0, vary = false, style = null, limits = null, chain = null) {
+    const w = CFG.w, tetrisOnly = style === 'tetris', attackModel = !style && w.attackModel;
     const finish = !style && perfectClearMove(b, cur, hold, queue, canHold, start, pressure);
     if (finish) return { ...finish, score: w.perfectClear };
-    let beam = [{ b, cur, hold, qi: 0, acc: 0, first: null }];
+    let beam = [{ b, cur, hold, qi: 0, acc: 0, first: null, b2b: chain?.b2b ?? -1, combo: chain?.combo ?? -1, pend: pressure }];
     let last = null;
     const depth = Math.min(limits?.depth ?? CFG.depth, 1 + queue.length), width = limits?.beam ?? CFG.beam;
     for (let d = 0; d < depth; d++) {
@@ -755,18 +956,32 @@
         if (!n.cur) continue;
         for (const o of turnOptions(n.cur, n.hold, queue, n.qi, canHold)) {
           for (const a of placementsB(n.b, o.piece, d === 0 && !o.useHold ? start : null, d === 0)) {
-            const clearValue = lineValueB(a.lines, n.b, a.board, a.spin, tetrisOnly || d === 0 ? pressure : 0, style);
+            let clearValue, b2b = n.b2b, combo = n.combo, pend = n.pend;
+            if (attackModel) {
+              const sent = attackFor(a.lines, a.spin, a.lines > 0 && !a.board[H - 1], b2b, combo);
+              b2b = sent[1]; combo = sent[2]; pend = Math.max(0, pend - sent[0]);
+              const risky = stackHeight(n.b) + n.pend >= w.dangerFrom;
+              clearValue = w.atk * sent[0] + (risky ? w.dangerLine * a.lines : a.lines && b2b < 0 ? w.plain : 0) +
+                (a.spin === 2 && a.lines ? w.spinBonus : 0);
+            } else {
+              clearValue = lineValueB(a.lines, n.b, a.board, a.spin, tetrisOnly || d === 0 ? pressure : 0, style);
+            }
             // Sending on this lock can cancel garbage before it rises. Break
             // the old tie between attacking now and postponing for five turns.
             const attackValue = clearValue > 0 && !tetrisOnly ? clearValue / (1 + 0.18 * d) : clearValue;
             const acc = n.acc + attackValue + w.overhang * a.over;
             const qi = n.qi + o.qUsed;
-            const score = acc + evaluateB(a.board, !style) + (o.hold === 'I' ? w.holdI : 0);
+            let score = acc + evaluateB(a.board, !style) + (o.hold === 'I' ? w.holdI : 0);
+            if (attackModel) {
+              const over = stackHeight(a.board) + pend - w.dangerFrom;
+              score += (b2b >= 0 ? (w.b2bAlive + w.b2bLevel * Math.min(b2b, 8)) * (over >= 0 ? w.dangerB2b : 1) : 0) +
+                w.pending * pend + (over > 0 ? w.danger * over * over : 0);
+            }
             const key = a.board.join(',') + o.hold + qi;
             const old = kids.get(key);
             if (old && old.score >= score) continue;
             kids.set(key, {
-              b: a.board, cur: queue[qi], hold: o.hold, qi: qi + 1, acc, score,
+              b: a.board, cur: queue[qi], hold: o.hold, qi: qi + 1, acc, score, b2b, combo, pend,
               first: n.first || { rot: a.rot, bx: a.bx, by: a.by, board: a.board, lines: a.lines, spin: a.spin, path: a.path, piece: o.piece, useHold: o.useHold, qUsed: o.qUsed, holdAfter: o.hold },
             });
           }
@@ -784,11 +999,11 @@
       const seen = new Set([best.first]);
       const strongest = feats(best.first.board);
       for (const candidate of last) {
-        if (best.score - candidate.score > 45) break;
+        if (best.score - candidate.score > (limits?.alternateGap ?? 45)) break;
         if (seen.has(candidate.first)) continue;
         seen.add(candidate.first);
         const next = candidate.first;
-        if (candidate.score >= best.score || next.lines < best.first.lines ||
+        if ((!limits?.alternateGap && candidate.score === best.score) || next.lines < best.first.lines ||
             (best.first.lines && next.spin < best.first.spin) ||
             next.board.every((row, i) => row === best.first.board[i])) continue;
         const features = feats(next.board);
@@ -796,15 +1011,18 @@
         return { ...next, score: candidate.score, alternate: true };
       }
     }
-    return { ...best.first, score: best.score };
+    // Timing hint only. Different continuations of one landing are not a choice.
+    const closeCall = last.some(c => best.score - c.score <= 8 && c.first !== best.first &&
+      c.first.board.some((row, i) => row !== best.first.board[i]));
+    return { ...best.first, score: best.score, closeCall };
   }
 
   // Array-board wrappers (screen reader / simulator use 0/1 rows).
-  function bestMove(board, cur, hold, queue, canHold = true, start = null, pressure = 0, vary = false, style = null, limits = null) {
-    const m = bestMoveB(toBits(board), cur, hold, queue, canHold, start, pressure, vary, style, limits);
+  function bestMove(board, cur, hold, queue, canHold = true, start = null, pressure = 0, vary = false, style = null, limits = null, chain = null) {
+    const m = bestMoveB(toBits(board), cur, hold, queue, canHold, start, pressure, vary, style, limits, chain);
     return m && { ...m, board: fromBits(m.board) };
   }
-  function evaluate(board) { return evaluateB(toBits(board)); }
+  function evaluate(board, tspins = false) { return evaluateB(toBits(board), tspins); }
 
   // ---------------------------------------------------------------------------
   // Skill: the Humanness slider sets how well and how fast the bot plays.
@@ -812,14 +1030,15 @@
   // League averages: about 2 pieces/s at 10% human (S to SS rank), 0.9 at
   // 50% (around B), 0.4 at 90% (slower than the average D player).
   //   human%, ms/piece, hard-drop share, holes/piece, second guesses/piece,
-  //   lookahead depth, beam width
+  //   lookahead depth, beam width, min ms between inputs (so each shift and
+  //   turn is visible instead of the piece jumping to its column)
   // ---------------------------------------------------------------------------
   const SKILL = [
-    [0,     0, 1,    0,    0,    6, 40],
-    [10,  500, 1,    0,    0.03, 6, 40],
-    [50, 1100, 0.15, 0.04, 0.12, 3, 12],
-    [90, 2500, 0,    0.10, 0.25, 1, 4],
-    [100, 3000, 0,   0.12, 0.3,  1, 4],
+    [0,     0, 1,    0,    0,    6, 40,   0],
+    [10,  500, 1,    0,    0.03, 6, 40,  90],
+    [50, 1100, 0.15, 0.04, 0.12, 3, 12, 170],
+    [90, 2500, 0,    1/15, 0.25, 1, 4,  260],   // mistakes: at most 1 piece in 15
+    [100, 3000, 0,   1/15, 0.3,  1, 4,  300],
   ];
   function skill(bot) {
     const human = 100 - bot;
@@ -828,7 +1047,7 @@
     const a = SKILL[i], b = SKILL[i + 1], t = (human - a[0]) / (b[0] - a[0]);
     const at = k => a[k] + (b[k] - a[k]) * t;
     return {
-      human, moveMs: at(1), hardShare: at(2), holeRate: at(3), thinkRate: at(4),
+      human, moveMs: at(1), hardShare: at(2), holeRate: at(3), thinkRate: at(4), stepMs: at(7),
       limits: { depth: Math.round(at(5)), beam: Math.round(at(6)) },
       // Perfect and good play: Tetrises, back-to-back, perfect clears and
       // early attacks to cancel garbage. Below that: doubles and triples.
@@ -843,10 +1062,13 @@
   function createPlanner(random = Math.random) {
     let credit = 0, threshold = 0.8 + random() * 0.4;
     return {
-      choose(board, piece, hold, queue, canHold, pose, bot, pressure = 0) {
+      choose(board, piece, hold, queue, canHold, pose, bot, pressure = 0, chain = null) {
         const s = skill(bot), bits = toBits(board), before = feats(bits);
+        // Occasionally consider a near-tie on a low, clean board.
+        const vary = s.human > 0 && !pressure && before.holes === 0 && Math.max(...before.h) < 7 && random() < 0.02;
+        if (vary) s.limits.alternateGap = 8;
         if (s.style !== 'mixed') {
-          const move = bestMove(board, piece, hold, queue, canHold, pose, pressure, false, s.style, s.limits);
+          const move = bestMove(board, piece, hold, queue, canHold, pose, pressure, vary, s.style, s.limits, chain);
           return move && { ...move, holeGain: feats(toBits(move.board)).holes - before.holes };
         }
         const due = !pressure && s.holeRate > 0 && credit + s.holeRate >= threshold && Math.max(...before.h) < 10;
@@ -869,7 +1091,7 @@
         }
         // Otherwise plan ahead like a player: doubles are routine, triples
         // come up, and a Tetris is taken when an I arrives for a ready stack.
-        const move = bestMove(board, piece, hold, queue, canHold, pose, pressure, false, 'mixed', s.limits);
+        const move = bestMove(board, piece, hold, queue, canHold, pose, pressure, vary, 'mixed', s.limits);
         return move && { ...move, holeGain: feats(toBits(move.board)).holes - before.holes };
       },
       locked(bot, holeGain) {
@@ -903,7 +1125,7 @@
         }))
       );
     }
-    module.exports = { CFG, SHAPES, bestMove, legalMoves, trialRoute, useNaturalLock, createPlanner, skill };
+    module.exports = { CFG, SHAPES, bestMove, evaluate, attackFor, legalMoves, trialRoute, useNaturalLock, createPlanner, skill };
     return;
   }
 
@@ -918,18 +1140,33 @@
     (target || document.body).dispatchEvent(ev);
   }
 
+  // Keep timing draws separate from the planner's and trial routes' Math.random().
+  const timingSample = new Uint32Array(1);
+  function timingOffset(radius) {
+    if (!radius) return 0;
+    const roll = crypto.getRandomValues(timingSample)[0] / 2 ** 32;
+    return Math.floor(roll * (2 * radius + 1)) - radius;
+  }
+
   // Key events sent back to back in one task get lost (misdrops), and so do
   // busy-waited ones: the game needs the event loop between events, so the
   // minimum is a setTimeout(0) (~4 ms) per event.
-  async function tap(name) {
+  async function tap(name, spread = 0) {
     const k = CFG.keys[name];
-    fire('keydown', k); await sleep(CFG.keyHoldMs);
-    fire('keyup', k); await sleep(CFG.keyGapMs);
+    // Center zero-delay taps around the browser's ~4 ms timer floor.
+    const delay = base => Math.max(base, spread) + timingOffset(spread);
+    const hold = delay(CFG.keyHoldMs), gap = delay(CFG.keyGapMs);
+    fire('keydown', k);
+    try {
+      await sleep(hold);
+    } finally {
+      fire('keyup', k);
+    }
+    await sleep(gap);
   }
 
   // Does the screen show piece `p` exactly on these board cells?
   function showsPiece(p, rot, bx, by) {
-    if (!grabFrame() || !geo) return false;
     const { x0, y0, cell: C } = geo;
     for (const [cx, cy] of SHAPES[p][rot]) {
       const r = by + cy, c = bx + cx;
@@ -947,16 +1184,35 @@
   // Soft drop: hold the key until the piece shows up where it lands (instant
   // with SDF = ∞). Returns false if it never got there. A slow soft drop
   // (SDF not maxed) turns tucks off: a tuck that starts mid-air misdrops.
-  async function softDrop(p, rot, bx, by) {
+  async function softDrop(p, rot, bx, by, q, qUsed) {
     const k = CFG.keys.soft, t0 = performance.now();
     fire('keydown', k);
-    await sleep(CFG.keyHoldMs);
-    let ok;
-    while (!(ok = showsPiece(p, rot, bx, by)) && performance.now() - t0 < CFG.softWaitMs) await sleep(8);
-    fire('keyup', k);
+    let ok = false;
+    try {
+      await sleep(CFG.keyHoldMs);
+      do {
+        if (!state.on || window.__tbotId !== myId) return false;
+        if (grabFrame() && geo) {
+          const preview = readQueue();
+          // A natural lock can spawn the next piece while Down is held.
+          // Release it before that piece falls into the previous target.
+          if (preview && !shiftedBy(q, preview, qUsed) &&
+              shiftedBy(q, preview, qUsed + 1)) {
+            trace('softLock', { p });
+            return false;
+          }
+          if (showsPiece(p, rot, bx, by)) { ok = true; break; }
+        }
+        await sleep(8);
+      } while (performance.now() - t0 < CFG.softWaitMs);
+    } finally {
+      fire('keyup', k);
+    }
     const ms = performance.now() - t0;
     trace('soft', { ms: Math.round(ms), ok });
-    if (!ok || ms > CFG.slowSoftMs + CFG.keyHoldMs) {
+    // One slow drop can be a frame hiccup or gravity; only 3 in a row turn tucks off.
+    if (ok && ms <= CFG.slowSoftMs + CFG.keyHoldMs) state.slowSoft = 0;
+    else if (++state.slowSoft >= 3) {
       CFG.tucks = false;
       trace('slowSoft', { p, rot, bx, by, ms: Math.round(ms), ok });
       console.warn('[bot] soft drop is slow: set Config > Handling > SDF to max to enable tucks/spins');
@@ -991,44 +1247,179 @@
     return hardShare < 1 && Math.random() >= hardShare;
   }
 
-  async function perform(move, q, naturalLock, trial, turnStart, bot) {
-    if (move.useHold) await tap('hold');
-    if (trial) {
-      for (const key of trial.out) {
-        if (!state.on || window.__tbotId !== myId || bot !== CFG.botPercent) return false;
-        await tap(key);
-      }
-      await sleep(Math.min(moveTime(bot) / 5, 90 + Math.random() * 100));
-      for (const key of trial.back) {
-        if (!state.on || window.__tbotId !== myId || bot !== CFG.botPercent) return false;
-        await tap(key);
-      }
-      state.dropCounts.reconsidered++;
-    }
+  // Try one neighboring lane only after the planned approach is complete.
+  // Recheck the piece on both sides of the reversal before committing to a drop.
+  let nextCorrection = 8;
+  async function reconsider(move, board, q, bot, spread) {
+    const { piece, rot, bx, by } = move;
+    const live = () => state.on && state.cur && window.__tbotId === myId && bot === CFG.botPercent;
+    const refresh = () => live() && grabFrame() && geo && shiftedBy(q, readQueue(), move.qUsed);
+    const observe = x => {
+      const act = detectActive(piece, [null, rot, x, SPAWN_Y]);
+      const pose = act && poseOf(piece, act.cells);
+      return pose && pose.rot === rot && pose.bx === x ? pose : null;
+    };
+    // The final airborne step just verified the preview on this frame.
+    const here = observe(bx);
+    if (!here || by - here.by < 6 || readGarbagePressure()) return true; // Skip an uncertain or low approach.
+    const bits = toBits(board), shape = PIECE[piece][rot];
+    // Prefer a slight overshoot. Avoid walls, overhangs and deep wells.
+    const direction = Math.sign(bx - SPAWN_X) || (timingOffset(1) < 0 ? -1 : 1);
+    const step = [direction, -direction].find(dx => {
+      let y = here.by;
+      while (fitsP(bits, shape, bx + dx, y)) y++;
+      return y - here.by >= 6 && Math.abs(y - 1 - by) <= 3;
+    });
+    if (!step) return true;
+    nextCorrection = state.placed + Math.round((1 + timingOffset(30) / 100) / Math.max(0.08, skill(bot).thinkRate));
+    const start = performance.now();
+    await tap(step < 0 ? 'left' : 'right', spread);
+    if (!live()) return false;
+    await sleep(115 + timingOffset(25));
+    const there = refresh() && observe(bx + step);
+    if (!there || by - there.by < 4) return false;
+    const reversal = performance.now();
+    await tap(step < 0 ? 'right' : 'left', spread);
+    if (!live()) return false;
+    await sleep(40 + timingOffset(8));
+    if (!refresh() || !observe(bx)) return false;
+    state.dropCounts.reconsidered++;
+    trace('correction', { piece, from:bx + step, to:bx, pause:Math.round(reversal - start) });
+    return true;
+  }
+
+  const isTurn = key => key === 'cw' || key === 'ccw' || key === 'flip';
+
+  async function perform(move, q, naturalLock, pressure, turnStart, bot, board) {
+    // Each input takes at least the level's step time, but gravity sets a
+    // limit: all moves must finish before the piece can fall onto the stack
+    // (half the rows to its landing, at the measured fall speed).
+    const start = performance.now(), air = move.path.findIndex(([key]) => key === 'soft');
+    const nAir = air < 0 ? move.path.length : air, firstY = move.path.length ? move.path[0][3] : move.by;
+    const level = skill(bot);
+    const gravityLimit = state.msPerRow * Math.max(1, (move.by - firstY) / 2) / Math.max(1, nAir);
+    // Pair inputs in shorter bursts while the settled stack is at least 15 rows high.
+    // Keep the existing random draws and gravity limit, and reset each turn.
+    const nearTop = board.slice(0, H - 15 + 1).some(row => row.some(Boolean));
+    let beat = 0;
+    const stepMs = () => {
+      const pace = nearTop ? (beat++ % 2 ? 0.80 : 0.95) : 1;
+      return Math.min(level.stepMs * (0.95 + Math.random() * 0.10) * pace, gravityLimit);
+    };
+    const turnMs = level.moveMs * (0.96 + Math.random() * 0.08) * (nearTop ? 0.88 : 1);
+    // No extra waits on Instant, during a gravity replan or when gravity limits the step.
+    const spread = state.hurry || gravityLimit < level.stepMs ? 0 : Math.min(4, Math.floor(level.stepMs / 8));
+    const correctionDue = bot < 100 && state.placed >= nextCorrection && !pressure && !state.hurry && !state.blind &&
+      !move.spin && !move.lines && air < 0 && state.msPerRow >= 100 &&
+      !board.slice(0, H - CFG.w.tallFrom + 1).some(row => row.some(Boolean));
+
+    // Only spend extra time in open air. Rotation spacing and one possible
+    // thinking beat share a budget, separate from corrections and T-spins.
+    const startY = move.useHold ? SPAWN_Y : state.curPos?.by ?? move.path[0]?.[3] ?? SPAWN_Y;
+    const relaxed = bot < 100 && !pressure && !state.hurry && !state.blind && !naturalLock &&
+      !correctionDue && !move.spin && air < 0 && move.by - startY >= 6 && state.msPerRow >= 100 &&
+      !board.slice(0, H - CFG.w.dangerFrom + 1).some(row => row.some(Boolean));
+    let budget = relaxed ? 160 : 0;
+    const reassess = relaxed && state.lastMove?.lines >= 2 && timingOffset(4) < 0;
+    const weigh = relaxed && !reassess && !move.lines && (move.closeCall || move.alternate) && timingOffset(1) === 0;
+    if (move.useHold) await tap('hold', spread);
     // Space the airborne inputs over the turn. Finish a tuck promptly once
     // Down has put the piece on the stack and the game's lock timer is running.
     const softIndex = move.path.findIndex(([key]) => key === 'soft');
     const airSteps = softIndex < 0 ? move.path.length : softIndex;
+    const lastTurn = air < 0 ? -1 : move.path.findLastIndex(([key]) => isTurn(key));
+    const showTurn = air >= 0 && lastTurn > air && bot < 100 && !pressure && !nearTop &&
+      !state.hurry && !state.blind && state.msPerRow >= 100;
+    const samePiece = () => state.on && state.cur && window.__tbotId === myId && bot === CFG.botPercent &&
+      grabFrame() && geo && shiftedBy(q, readQueue(), move.qUsed);
+    let lastInput = performance.now(), spinDeadline = 0;
     for (let i = 0; i <= move.path.length; i++) {
-      if (bot < 100 && i <= airSteps) {
-        const deadline = turnStart + moveTime(bot) * (i + 1) / (airSteps + 1);
+      if (bot < 100 && i <= airSteps && !state.hurry) {
+        // Move at the level's input pace, then spend the rest of the piece's
+        // time hovering over the target column: gravity can only pull it
+        // straight down there, while during the moves it could catch on the
+        // stack short of its column.
+        const nextInput = lastInput + stepMs();
+        let deadline = i < airSteps ? nextInput : Math.max(turnStart + turnMs, nextInput);
+        if (budget > 0) {
+          // Existing waits count toward the gap, even when the next key drops the piece.
+          const spacing = isTurn(move.path[i - 1]?.[0]) ? 105 + timingOffset(12)
+            : isTurn(move.path[i]?.[0]) ? 70 + timingOffset(10) : 0;
+          const reason = reassess && i === 0 ? 'afterClear' : weigh && i === airSteps ? 'closeCall' : null;
+          const beat = reason ? 110 + timingOffset(25) : 0;
+          const extra = Math.min(budget, Math.max(beat, lastInput + spacing - deadline));
+          deadline += extra;
+          budget -= extra;
+          if (reason) trace('think', { reason, ms:Math.round(extra), piece:move.piece });
+        }
         while (performance.now() < deadline && state.cur && state.on && window.__tbotId === myId && bot === CFG.botPercent) {
           await sleep(Math.min(40, deadline - performance.now()));
         }
         // Gravity can lock a piece during a pause. Re-read before sending
         // the next input, including the extra preview shift from an empty hold.
-        if (!state.cur || bot !== CFG.botPercent || !grabFrame() || !shiftedBy(q, readQueue(), move.qUsed)) return false;
+        if (!state.cur || bot !== CFG.botPercent || !grabFrame()) return false;
+        const preview = readQueue();
+        if (!shiftedBy(q, preview, move.qUsed)) return false;
+        // Gravity pulled the piece below where the inputs expect it: like a
+        // player, stop pausing and replan from where it really is, before it
+        // locks short of its column.
+        const seen = i > 0 && i < airSteps && detectActive(move.piece, move.path[i - 1]), pose = seen && poseOf(seen.p, seen.cells);
+        if (pose && pose.by > move.path[i - 1][3]) {
+          // learn the fall speed (ms per row), so later pieces move in time
+          const rate = (performance.now() - start) / (pose.by - move.path[i - 1][3]);
+          state.msPerRow = state.msPerRow === Infinity ? rate : Math.min(state.msPerRow, 0.7 * state.msPerRow + 0.3 * rate);
+          state.hurry = true;
+          trace('gravity', { want: move.path[i - 1].slice(1), pose });
+          // This frame already verifies the piece and preview. A fresh
+          // unrestricted search can select a settled shape near spawn.
+          syncFromFrame(seen, preview);
+          return 'replan';
+        }
       }
       if (!state.on || window.__tbotId !== myId || bot !== CFG.botPercent) return false;
       if (i === move.path.length) break;
       const [name, rot, bx, by] = move.path[i];
-      if (name !== 'soft') await tap(name);
-      else if (!(await softDrop(move.piece, rot, bx, by))) {
+      // First Down starts both limits. Keep the original T-spin timing when
+      // rushed, and share its 120 ms pre-turn budget across repeated kicks.
+      if (i === air && bot < 100 && !state.hurry && (showTurn || move.spin)) {
+        spinDeadline = performance.now() + 120;
+      }
+      if (spinDeadline && isTurn(name)) {
+        const beat = i !== air + 1 ? 40 + timingOffset(8)
+          : (showTurn && i === lastTurn ? 96 : 72) + timingOffset(12);
+        const wait = Math.min(beat, spinDeadline - performance.now());
+        if (wait > 0) await sleep(wait);
+        if (!samePiece()) return false;
+        trace('spinBeat', { key:name, ms:Math.max(0, Math.round(wait)), piece:move.piece, spin:move.spin, lines:move.lines });
+      }
+      if (name !== 'soft') { await tap(name, i < airSteps ? spread : 0); lastInput = performance.now(); }
+      else if (!(await softDrop(move.piece, rot, bx, by, q, move.qUsed))) {
         return false;  // Re-read the pose before committing to a landing.
+      }
+      if (showTurn && i === lastTurn && lastInput < spinDeadline + 45) {
+        // A key event can precede the rendered turn by several frames. Only
+        // linger once the new pose is visible, with at most 230 ms from Down.
+        const end = spinDeadline + 110, checkUntil = Math.min(end, lastInput + 40);
+        for (;;) {
+          if (!samePiece()) return false;
+          if (showsPiece(move.piece, rot, bx, by)) {
+            const visible = performance.now();
+            const wait = Math.min(100 + timingOffset(12), end - visible);
+            if (wait > 0) await sleep(wait);
+            trace('turnShown', { piece:move.piece, rot, bx, by, ms:Math.round(performance.now()-visible) });
+            break;
+          }
+          if (performance.now() >= checkUntil) break;
+          await sleep(8);
+        }
+        if (!samePiece()) return false;
       }
     }
     if (!state.on || window.__tbotId !== myId) return false;
     if (!naturalLock) {
+      // At low Humanness the old per-turn roll rarely survived the safety checks.
+      // Wait for a safe turn after each cooldown, without changing the planned move.
+      if (correctionDue && !(await reconsider(move, board, q, bot, spread))) return false;
       await tap('drop');
       return 'hard';
     }
@@ -1041,8 +1432,8 @@
       do {
         await sleep(12);
         if (!state.on || window.__tbotId !== myId) return false;
-        if (showsPiece(move.piece, move.rot, move.bx, move.by) ||
-            (frame && geo && shiftedBy(q, readQueue(), 1 + move.qUsed))) break;
+        if (grabFrame() && geo && (showsPiece(move.piece, move.rot, move.bx, move.by) ||
+            shiftedBy(q, readQueue(), 1 + move.qUsed))) break;
       } while (performance.now() < deadline);
     } finally {
       fire('keyup', key);
@@ -1053,8 +1444,8 @@
   // ---------------------------------------------------------------------------
   // Main loop
   // ---------------------------------------------------------------------------
-  const state = { on: false, running: false, noQueue: 0, placed: 0, lines: 0, tetrises: 0, burns: 0, resyncs: 0, syncFails: 0, mismatches: 0, garbageRows: 0, blind: 0,
-    everWorked: false, cur: null, curPos: null, q: null, expected: null, lastMove: null, log: [], trace: [], msg: 'off' };
+  const state = { on: false, running: false, noQueue: 0, placed: 0, lines: 0, tetrises: 0, burns: 0, resyncs: 0, syncFails: 0, mismatches: 0, garbageRows: 0, blind: 0, syncMiss: 0, hurry: false, slowSoft: 0, msPerRow: Infinity, chain: { b2b: -1, combo: -1 },
+    everWorked: false, cur: null, curPos: null, syncBoard: null, q: null, expected: null, lastMove: null, log: [], trace: [], msg: 'off' };
 
   // running averages (ms) of each phase of a turn: read, search, keys, wait for the queue
   const P = state.perf = { n: 0, read: 0, search: 0, keys: 0, wait: 0, turn: 0 };
@@ -1110,22 +1501,33 @@
     return null;
   }
 
+  function syncFromFrame(act, q) {
+    const hs = readHoldState();
+    state.cur = act.p; state.q = q; state.hold = holdFromState(hs);
+    state.curPos = poseOf(act.p, act.cells);
+    state.syncBoard = readBoard(act);
+    if (state.syncBoard && !plausible(state.syncBoard)) state.syncBoard = null;
+    state.expected = null;
+    state.syncMiss = 0;
+    trace('sync', { p: act.p, pos: state.curPos, hold: hs });
+  }
+
   // Work out which piece is falling by looking at the screen. Never presses a
   // key blindly: a blind hold/drop is what used to wreck the stack.
-  async function sync() {
+  async function sync(hint) {
     const t0 = performance.now();
     while (performance.now() - t0 < 2000) {
       if (grabFrame()) {
         const g = calibrate();
         if (g) {
           geo = g;
-          const q = readQueue(), act = q && detectActive();
+          const q = readQueue();
+          // A garbage rise moves settled shapes into the spawn area. The
+          // last verified piece is still falling if its preview hasn't moved.
+          const samePreview = hint && q && q.every((piece, i) => piece === hint.queue[i]);
+          const act = q && detectActive(samePreview ? hint.piece : null);
           if (act) {
-            const hs = readHoldState();
-            state.cur = act.p; state.q = q; state.hold = holdFromState(hs);
-            state.curPos = poseOf(act.p, act.cells);
-            state.expected = null;
-            trace('sync', { p: act.p, pos: state.curPos, hold: hs });
+            syncFromFrame(act, q);
             return true;
           }
         }
@@ -1133,6 +1535,9 @@
       await sleep(15);
     }
     trace('syncfail');
+    // Twice in a row: the cached board position may be stale (window or
+    // layout changed), so search the whole canvas next time.
+    if (++state.syncMiss >= 2) { resetTracking(); state.syncMiss = 0; }
     return false;
   }
 
@@ -1151,6 +1556,7 @@
   async function loop() {
     if (state.running) return;
     state.running = true;
+    let resyncHint = null;
     try {
       while (state.on && window.__tbotId === myId) {
         // Pace before reading the next board, so the read and search use fresh
@@ -1160,6 +1566,7 @@
           await sleep(Math.min(50, 1000 / CFG.maxPps - (performance.now() - state.lastPlacedAt)));
         }
         if (!state.on || window.__tbotId !== myId) break;
+        if (handleRestartMenu()) { resyncHint = null; await sleep(250); continue; }
         if (!grabFrame()) { status('no canvas'); await sleep(300); continue; }
         if (!geo) {
           geo = calibrate();
@@ -1177,7 +1584,8 @@
             await sleep(300); continue;
           }
           state.noQueue = 0;
-          if (!(await sync())) { status('waiting for a piece'); await sleep(100); }
+          if (await sync(resyncHint)) resyncHint = null;
+          else { status('waiting for a piece'); await sleep(100); }
           continue;
         }
 
@@ -1193,11 +1601,24 @@
           board = null;
           // readNow() leaves out the falling piece the same way on every read.
           for (let i = 0; i < 12 && !board; i++) {
-            if (i) { await sleep(25); grabFrame(); }
+            if (i) {
+              await sleep(25);
+              if (!state.on || window.__tbotId !== myId) break;
+              if (restartButton()) break;
+              if (!grabFrame()) continue;
+            }
             const b = readNow();
             if (b) board = await confirmedRead(b);
           }
-          if (!board) { status('screen busy'); state.cur = null; continue; }
+          if (!state.on || window.__tbotId !== myId) break;
+          if (!board) {
+            state.cur = null;
+            if (handleRestartMenu()) continue;
+            trace('busy', { why: state.readFail, bad: state.badRead });
+            resetTracking();
+            status('looking for the board again');
+            continue;
+          }
         } else {
           board = state.expected;
           if (!seen) {
@@ -1235,6 +1656,7 @@
             } else {
               // The board may be moving because an attack arrived. Do not
               // execute a move planned against the old stack in that case.
+              resyncHint = { piece: state.cur, queue: state.q };
               state.resyncs++; state.cur = null; state.expected = null;
               trace('unstableBoard', { diff });
               continue;
@@ -1255,17 +1677,16 @@
         const tB = performance.now();
         const pressure = readGarbagePressure();
         const bot = CFG.botPercent;
-        const move = planner.choose(board, state.cur, holdKnown ? state.hold : null, q, holdKnown, state.curPos, bot, pressure);
+        const move = planner.choose(board, state.cur, holdKnown ? state.hold : null, q, holdKnown, state.curPos, bot, pressure, state.chain);
         const tC = performance.now();
         if (!move) { status('no move'); state.cur = null; await sleep(300); continue; }
 
         if (!state.on || window.__tbotId !== myId) break;
         // Second guesses and slow locks come with the skill level.
         const level = skill(bot);
-        const trial = Math.random() < level.thinkRate && !move.lines && !move.spin && move.score !== CFG.w.perfectClear
-          ? trialRoute(board, move, move.useHold ? null : state.curPos, pressure) : null;
         const natural = useNaturalLock(level.hardShare);
-        const drop = await perform(move, q, natural, trial, state.lastPlacedAt || tA, bot);
+        const drop = await perform(move, q, natural, pressure, state.lastPlacedAt || tA, bot, board);
+        if (drop === 'replan') continue;
         if (!drop) { state.cur = null; state.expected = null; continue; }
         const tD = performance.now();
         state.curPos = null;
@@ -1285,9 +1706,11 @@
           status('lost sync, resyncing');
           continue;
         }
-        state.lastPlacedAt = performance.now();
+        state.lastPlacedAt = performance.now(); state.hurry = false;
         planner.locked(bot, move.holeGain);
         state.dropCounts[drop]++;
+        const sent = attackFor(move.lines, move.spin, move.lines > 0 && move.board.every(row => row.every(v => !v)), state.chain.b2b, state.chain.combo);
+        state.chain = { b2b: sent[1], combo: sent[2] };
         state.placed++; state.lines += move.lines; if (move.lines === 4) state.tetrises++; else if (move.lines) state.burns++;
         state.expected = move.board;
         if (move.useHold) state.hold = move.holdAfter;
@@ -1306,6 +1729,27 @@
     }
   }
 
+  // A piece touching the stack can lose both its ghost and its floating
+  // outline before lock. During the confirmation reads after sync, gravity
+  // is the only input. Recover only an exact downward translation that
+  // accounts for every change to the observed stack.
+  function restingPose(board, queue) {
+    const before = state.syncBoard, start = state.curPos;
+    if (state.expected || !before || !start || !state.cur || !state.q ||
+        !queue.every((p, i) => p === state.q[i]) || before.floorStart !== board.floorStart) return null;
+    const cells = [];
+    for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) {
+      if (board[r][c] === before[r][c]) continue;
+      if (!board[r][c] || cells.length === 4) return null;
+      cells.push([r, c]);
+    }
+    if (cells.length !== 4) return null;
+    const pose = poseOf(state.cur, cells);
+    if (!pose || pose.rot !== start.rot || pose.bx !== start.bx || pose.by < start.by ||
+        !showsPiece(state.cur, pose.rot, pose.bx, pose.by)) return null;
+    return pose;
+  }
+
   // Board from the current frame, or null if the frame is unusable
   // (no board found, flash/level-up screen, or a mid-bounce offset read).
   function readNow() {
@@ -1313,12 +1757,19 @@
     const g = calibrate();   // the board shakes/bounces after drops and clears
     if (!g) return null;
     geo = g;
-    if (!readQueue()) { state.readFail = 'queue'; return null; }
-    const b = readBoard();
-    // the falling piece may already be inside the visible board at high gravity
+    const queue = readQueue();
+    if (!queue) { state.readFail = 'queue'; return null; }
     const act = detectActive(state.cur);
-    if (act) for (const [r, c] of act.cells) if (r >= 0 && r < H) b[r][c] = 0;
-    if (!plausible(b)) { state.readFail = 'implausible'; return null; }
+    const b = readBoard(act);
+    if (!b) { state.readFail = 'row'; return null; }
+    if (!act) {
+      const pose = restingPose(b, queue);
+      if (pose) {
+        state.curPos = pose;
+        return state.syncBoard;
+      }
+    }
+    if (!plausible(b)) { state.readFail = 'implausible'; state.badRead = { why: 'implausible', rows: b.map(r => r.join('')), act: act && act.cells, geo: { ...geo } }; return null; }
     return b;
   }
 
@@ -1326,16 +1777,8 @@
   async function readStableBoard(tries = 40) {
     for (let i = 0; i < tries; i++) {
       if (grabFrame()) {
-        const g = calibrate();   // the board shakes/bounces after drops and clears
-        if (g) {
-          geo = g;
-          if (readQueue()) {
-            const b = readBoard();
-            const act = detectActive(state.cur);
-            if (act) for (const [r, c] of act.cells) if (r >= 0 && r < H) b[r][c] = 0;
-            if (plausible(b)) return b;
-          }
-        }
+        const b = readNow();
+        if (b) return b;
       }
       await sleep(25);
     }
@@ -1344,11 +1787,11 @@
 
   // Line clears only ever leave empty rows at the top, so an empty row under a
   // non-empty one means we read a moving/offset board.
-  // A completely full row only exists during the line-clear animation.
+  // A full row above the verified solid floor is a transient line clear.
   function plausible(b) {
     let seen = false;
     for (let r = 0; r < H; r++) {
-      if (b[r].every(v => v)) return false;
+      if (r < (b.floorStart ?? H) && b[r].every(v => v)) return false;
       const any = b[r].some(v => v);
       if (any) seen = true; else if (seen) return false;
     }
@@ -1357,7 +1800,7 @@
 
   function countDiff(a, b) {
     let d = 0;
-    for (let r = 2; r < H; r++) for (let c = 0; c < W; c++) if (a[r][c] !== b[r][c]) d++;
+    for (let r = 0; r < H; r++) for (let c = 0; c < W; c++) if (a[r][c] !== b[r][c]) d++;
     return d;
   }
 
@@ -1394,6 +1837,89 @@
   // UI
   // ---------------------------------------------------------------------------
   let badge = null, toggleButton, speedSlider, speedValue, styleSlider, styleValue;
+  let autoQuickPlay = false, autoLeague = false, restartDelay = 'random';
+  let pendingButton = null, pendingLabel = '', clickAfter = 0;
+  const AUTO_STORE = 'tbot.quickPlay.auto', LEAGUE_STORE = 'tbot.league.auto', DELAY_STORE = 'tbot.quickPlay.delay';
+  const delays = [5, 10, 30];
+  try {
+    autoQuickPlay = localStorage.getItem(AUTO_STORE) === 'true';
+    autoLeague = localStorage.getItem(LEAGUE_STORE) === 'true';
+    const saved = localStorage.getItem(DELAY_STORE);
+    if (delays.includes(Number(saved))) restartDelay = Number(saved);
+  } catch { /* storage unavailable */ }
+
+  function canClick(button) {
+    if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true' ||
+        !button.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const box = button.getBoundingClientRect();
+    return box.width > 0 && box.height > 0 &&
+      button.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+  }
+
+  function restartButton() {
+    if (!autoLeague && !autoQuickPlay) return null;
+    const header = document.getElementById('header_text')?.textContent.trim();
+    if (autoQuickPlay && header === 'QUICK PLAY') {
+      const button = document.querySelector('#zenithmenu #start_zenith');
+      const label = button?.querySelector('#start_zenith_label')?.textContent.trim().toUpperCase();
+      if ((label === 'START' || label === 'AGAIN') && canClick(button)) return { button, label, mode: 'Quick Play' };
+    }
+    if (autoLeague) {
+      const next = document.querySelector('#endleagueview #backtoleague');
+      if (next?.textContent.trim() === 'NEXT' && canClick(next)) return { button: next, label: 'NEXT', mode: '1v1' };
+      if (header === 'TETRA LEAGUE') {
+        const results = document.querySelector('#victoryview #backtoroom');
+        if (results?.textContent.trim() === 'NEXT' && canClick(results)) return { button: results, label: 'NEXT', mode: '1v1' };
+        const button = document.querySelector('#leagueview #enter_matchmaking');
+        if (button?.querySelector('h1')?.textContent.trim() === 'ENTER MATCHMAKING' && canClick(button))
+          return { button, label: 'ENTER MATCHMAKING', mode: '1v1' };
+      }
+    }
+    return null;
+  }
+
+  const restartBoxes = new Map();
+  function setAutoRestart(key, enabled) {
+    if (key === LEAGUE_STORE) autoLeague = enabled;
+    else autoQuickPlay = enabled;
+    const box = restartBoxes.get(key);
+    if (box) box.checked = enabled;
+    pendingButton = null;
+    try { localStorage.setItem(key, String(enabled)); } catch { /* session only */ }
+  }
+
+  function stopAutoRestart() {
+    if (autoLeague) setAutoRestart(LEAGUE_STORE, false);
+    if (autoQuickPlay) setAutoRestart(AUTO_STORE, false);
+  }
+
+  function restartDelayMs() {
+    return 1000 * (restartDelay === 'random' ? 1 + Math.floor(Math.random() * 60) : restartDelay);
+  }
+
+  function handleRestartMenu() {
+    const action = restartButton();
+    if (!action) { pendingButton = null; return false; }
+    const now = performance.now();
+    if (pendingButton !== action.button || pendingLabel !== action.label) {
+      pendingButton = action.button;
+      pendingLabel = action.label;
+      clickAfter = now + (action.label === 'NEXT' ? 0 : restartDelayMs());
+    }
+    if (now >= clickAfter) {
+      resetTracking();
+      Object.assign(state, { cur:null, curPos:null, syncBoard:null, expected:null, q:null, hold:null,
+        blind:0, syncMiss:0, syncFails:0, hurry:false, lastPlacedAt:0, msPerRow:Infinity,
+        chain:{ b2b:-1, combo:-1 } });
+      trace(action.mode === '1v1' ? 'leagueClick' : 'quickPlayClick', { action: action.label });
+      clickAfter = action.mode === '1v1' ? Infinity : now + restartDelayMs();
+      action.button.click();
+      status(action.label === 'NEXT' ? '1v1 results' : 'starting ' + action.mode);
+    } else if (Number.isFinite(clickAfter)) {
+      status(action.mode + ' · ' + Math.ceil((clickAfter - now) / 1000) + 's');
+    }
+    return true;
+  }
   const unlimitedPosition = 20.25;
   function showSpeed() {
     const label = CFG.maxPps ? CFG.maxPps + ' PPS' : 'Unlimited';
@@ -1480,6 +2006,41 @@
       styleLabel.append('Instant', styleSlider, 'Human');
       styleValue = document.createElement('output');
       panel.append(heading, styleLabel, styleValue, label, toggleButton);
+      const settings = document.createElement('details');
+      settings.style.cssText = 'margin-top:6px;border-top:1px solid #484d54;padding-top:4px';
+      const summary = document.createElement('summary');
+      summary.textContent = 'Settings';
+      summary.style.cursor = 'pointer';
+      settings.append(summary);
+      for (const [key, title, enabled] of [[AUTO_STORE, 'Auto-restart Quick Play', autoQuickPlay],
+          [LEAGUE_STORE, 'Auto-restart 1v1', autoLeague]]) {
+        const autoLabel = document.createElement('label');
+        autoLabel.style.cssText = label.style.cssText;
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = enabled;
+        restartBoxes.set(key, box);
+        box.addEventListener('change', () => {
+          setAutoRestart(key, box.checked);
+          if (box.checked && !state.on && !setup && restartButton()) toggle();
+        });
+        autoLabel.append(box, title);
+        settings.append(autoLabel);
+      }
+      const delayLabel = document.createElement('label');
+      delayLabel.style.cssText = label.style.cssText;
+      const delaySelect = document.createElement('select');
+      delaySelect.add(new Option('Random · 1–60 seconds', 'random'));
+      for (const seconds of delays) delaySelect.add(new Option(seconds + ' seconds', String(seconds)));
+      delaySelect.value = String(restartDelay);
+      delaySelect.addEventListener('change', () => {
+        restartDelay = delaySelect.value === 'random' ? 'random' : Number(delaySelect.value);
+        pendingButton = null;
+        try { localStorage.setItem(DELAY_STORE, String(restartDelay)); } catch { /* session only */ }
+      });
+      delayLabel.append('Restart delay', delaySelect);
+      settings.append(delayLabel);
+      panel.append(settings);
       for (const type of ['pointerdown', 'mousedown', 'click']) badge.addEventListener(type, e => e.stopPropagation());
       document.getElementById(badge.id)?.remove();
       controlsObserver = new MutationObserver(() => {
@@ -1500,6 +2061,7 @@
   function toggle() {
     if (setup) return;
     state.on = !state.on;
+    if (!state.on) stopAutoRestart();
     // Retry tucks on each start: SDF may have been raised since they were turned off.
     if (state.on) { resetTracking(); state.lastPlacedAt = 0; CFG.tucks = true; }
     state.cur = null; state.expected = null; state.syncFails = 0;
@@ -1531,6 +2093,7 @@
 
   let setup = null;   // { step, keys }
   function startSetup() {
+    stopAutoRestart();
     state.on = false;
     setup = { step: 0, keys: {} };
     status(`key setup: press your ${SETUP_STEPS[0][1]} key (Esc cancels)`);
@@ -1552,6 +2115,14 @@
   if (window.__tbot) window.__tbot.state.on = false;
   window.__tbotId = (window.__tbotId || 0) + 1;
   const myId = window.__tbotId;
+  // Wake only on a visible menu for an enabled mode.
+  // Detached screen readers and test harnesses have no browser timer.
+  if (window.setInterval) {
+    const timer = window.setInterval(() => {
+      if (window.__tbotId !== myId) { window.clearInterval(timer); return; }
+      if (!state.on && !state.running && !setup && restartButton()) toggle();
+    }, 750);
+  }
   window.addEventListener('keydown', e => {
     if (window.__tbotId !== myId || !e.isTrusted) return;
     if (setup) {   // swallow keys during setup so the game doesn't act on them
