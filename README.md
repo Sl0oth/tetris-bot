@@ -1,6 +1,6 @@
-# TETR.IO Bot · Fast 1.9.13
+# TETR.IO Bot · Fast 1.9.13.1
 
-This branch preserves the original [1.9.13 userscript](./tetris-bot.user.js) from before the extra pauses, slower rotations and occasional corrections. It still has the Humanness and Speed sliders.
+The [fast userscript](./tetris-bot.user.js) adds the hard-drop fix to [the original 1.9.13](https://github.com/Sl0oth/tetris-bot/blob/e9d7c725df623268187e942b4f9e2dbd6af33f2c/tetris-bot.user.js). It keeps the earlier input timing and skips the later pauses and corrections.
 
 For the newer input timing, expanded board detection and automatic recovery after lag, use [main](https://github.com/Sl0oth/tetris-bot/tree/main).
 
@@ -22,6 +22,8 @@ For the newer input timing, expanded board detection and automatic recovery afte
 | **Humanness** | Move left for faster, stronger play or right for slower play with more pauses and mistakes. |
 | **Speed** | Cap the pace from 0.25 to 20 pieces per second, or select Unlimited. The default cap is 2. |
 | **F10** | Focus the Speed slider. Use the arrow keys to adjust it and Escape to return to the game. |
+
+At **0–10% Humanness**, every planned placement ends with a hard drop. Tucks and spins can still use Down to reach the slot before the final move. Above 10%, some pieces can lock naturally. The Speed cap still applies.
 
 The browser remembers your keys and slider settings. For Zen, leave both auto-restart options off.
 

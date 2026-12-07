@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TETR.IO Zen and Private Room Bot
 // @namespace    tetris-bot
-// @version      1.9.13
+// @version      1.9.13.1
 // @description  Plays TETR.IO Zen and private rooms using on-screen board reads. The Humanness slider adjusts move timing and strategy, and a separate speed cap limits pieces per second.
 // @match        https://tetr.io/*
 // @run-at       document-start
@@ -1044,7 +1044,7 @@
     const a = SKILL[i], b = SKILL[i + 1], t = (human - a[0]) / (b[0] - a[0]);
     const at = k => a[k] + (b[k] - a[k]) * t;
     return {
-      human, moveMs: at(1), hardShare: at(2), holeRate: at(3), thinkRate: at(4), stepMs: at(7),
+      human, moveMs: at(1), hardShare: human <= 10 ? 1 : at(2), holeRate: at(3), thinkRate: at(4), stepMs: at(7),
       limits: { depth: Math.round(at(5)), beam: Math.round(at(6)) },
       // Perfect and good play: Tetrises, back-to-back, perfect clears and
       // early attacks to cancel garbage. Below that: doubles and triples.
@@ -1254,12 +1254,11 @@
     let lastInput = performance.now();
     for (let i = 0; i <= move.path.length; i++) {
       if (bot < 100 && i <= airSteps && !state.hurry) {
-        // Move at the level's input pace, then spend the rest of the piece's
-        // time hovering over the target column: gravity can only pull it
-        // straight down there, while during the moves it could catch on the
-        // stack short of its column.
+        // At 0–10% keep normal input spacing and the preview check, but
+        // don't hover over the target while gravity can lock the piece.
+        const promptDrop = level.hardShare === 1 && i === airSteps;
         const nextInput = lastInput + stepMs();
-        const deadline = i < airSteps ? nextInput : Math.max(turnStart + turnMs, nextInput);
+        const deadline = i < airSteps || promptDrop ? nextInput : Math.max(turnStart + turnMs, nextInput);
         while (performance.now() < deadline && state.cur && state.on && window.__tbotId === myId && bot === CFG.botPercent) {
           await sleep(Math.min(40, deadline - performance.now()));
         }
