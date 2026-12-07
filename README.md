@@ -150,7 +150,7 @@ Drag **Speed** on the bottom-left BOT panel to change the pace during a game. Ne
 
 Open **Settings** to adjust three percentages from 0 to 100. Each slider overrides Humanness independently. Choose **Auto** beside a slider to restore the original behavior. Your browser saves the settings.
 
-- **Hard drop** sets the chance of finishing a placement with a hard drop. At 0%, the piece settles using the game’s lock delay.
+- **Hard drop** sets the chance of finishing a placement with a hard drop. At 100%, the bot drops as soon as the piece is lined up at any Humanness. Movement and the Speed cap still apply. At 0%, the piece settles using the game’s lock delay.
 - **T-spin** sets the chance of taking a reachable line-clearing T-spin, including one available through Hold. At 0%, the bot avoids spins whenever another legal move exists.
 - **Mistake** sets the chance of deliberately covering one empty cell on a low stack with no incoming garbage. A selected T-spin takes priority. At 0%, the bot skips intentional mistakes. Ordinary planning errors can still happen.
 

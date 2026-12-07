@@ -15,13 +15,14 @@ const source = fs.readFileSync(file, 'utf8').replace('  // debug handle', `
 `);
 const win = { addEventListener() {} };
 const queue = [...'OIJST'], board = Array.from({length:20}, () => Array(10).fill(0));
-let now, keys, lockAt, cancelAt;
+let now, keys, lockAt, cancelAt, forceAt;
 class Key { constructor(type, init) { this.type = type; this.code = init.code; } }
 const doc = { addEventListener() {}, activeElement: {
   dispatchEvent(e) { keys.push([e.type, e.code, now]); }
 }};
 function timer(done, ms) {
   now += ms;
+  if (now >= forceAt) win.__tbot.CFG.rates.hardDrop = 100;
   if (now >= lockAt) win.preview = queue.slice(1);
   if (now >= cancelAt) win.__tbot.state.on = false;
   done();
@@ -33,13 +34,13 @@ new Function('window','document','KeyboardEvent','performance','setTimeout','cry
   win, doc, Key, { now: () => now }, timer, random, math);
 
 const { skill, useNaturalLock } = win;
-async function run(human, path, deadline = Infinity, stop = Infinity) {
+async function run(human, path, deadline = Infinity, stop = Infinity, change = Infinity, emptyHold = false) {
   const { state, CFG } = win.__tbot;
-  now = 0; keys = []; lockAt = deadline; cancelAt = stop;
+  now = 0; keys = []; lockAt = deadline; cancelAt = stop; forceAt = change;
   win.preview = queue;
   Object.assign(state, { on:true, cur:'T', hurry:false, msPerRow:Infinity });
   const bot = CFG.botPercent = 100 - human;
-  const move = { piece:'T', by:18, qUsed:0, closeCall:true,
+  const move = { piece:'T', by:18, useHold:emptyHold, qUsed:+emptyHold, closeCall:true,
     path:path.map(k => [k, 0, 3, 18]) };
   const result = await win.play(move, queue, useNaturalLock(skill(bot).hardShare), null, 0, bot, board);
   const down = keys.filter(([type]) => type === 'keydown').map(([,code]) => code);
@@ -65,7 +66,36 @@ async function test() {
   rates.hardDrop = 0;
   assert.deepEqual(await run(0, []), {result:'soft',down:['ArrowDown']});
   rates.hardDrop = 100;
-  assert.deepEqual(await run(100, []), {result:'hard',down:['Space']});
+  // Even the slowest style must commit immediately once lined up.
+  for (const human of [0, 10, 11, 50, 70, 100]) {
+    assert.deepEqual(await run(human, []), {result:'hard',down:['Space']});
+    assert.equal(keys[0][2], 0, 'hover at ' + human + '% human');
+    assert.deepEqual(await run(human, ['left'], 350), {result:'hard',down:['ArrowLeft','Space']});
+    assert.ok(keys[2][2] - keys[1][2] <= 8, 'extra wait after alignment');
+  }
+  assert.deepEqual(await run(100, ['soft','cw']),
+    {result:'hard',down:['ArrowDown','ArrowUp','Space']});
+  assert.deepEqual(await run(100, ['left'], 100), {result:false,down:[]});
+  assert.deepEqual(await run(100, ['left'], Infinity, 100), {result:false,down:[]});
+  // Change a preselected natural lock during the turn. Stop hovering, but
+  // never commit if the preview has already advanced to a different piece.
+  rates.hardDrop = 0;
+  assert.deepEqual(await run(100, [], 180, Infinity, 40), {result:'hard',down:['Space']});
+  assert.equal(keys[0][2], 40);
+  rates.hardDrop = 0;
+  assert.deepEqual(await run(100, [], 40, Infinity, 40), {result:false,down:[]});
+  // The preview advances a frame after an empty Hold.
+  assert.deepEqual(await run(70, [], 20, Infinity, Infinity, true),
+    {result:'hard',down:['KeyC','Space']});
+  assert.deepEqual(await run(70, [], Infinity, Infinity, Infinity, true),
+    {result:false,down:['KeyC']});
+  // Changing to 100% during a soft landing releases Down before Space.
+  rates.hardDrop = 0;
+  assert.deepEqual(await run(0, [], Infinity, Infinity, 12),
+    {result:'hard',down:['ArrowDown','Space']});
+  rates.hardDrop = 0;
+  assert.deepEqual(await run(0, [], 12, Infinity, 12),
+    {result:'soft',down:['ArrowDown']});
   for (const pct of [50, 51]) {
     rates.hardDrop = pct;
     assert.equal((await run(10, [])).result, pct === 50 ? 'soft' : 'hard');
