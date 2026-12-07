@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TETR.IO Bot
 // @namespace    tetris-bot
-// @version      1.9.21
+// @version      1.9.22
 // @description  Reads the TETR.IO board and plays using simulated key presses. The Humanness slider adjusts move timing and strategy, and a separate speed cap limits pieces per second.
 // @match        https://tetr.io/*
 // @run-at       document-start
@@ -1078,7 +1078,7 @@
     const a = SKILL[i], b = SKILL[i + 1], t = (human - a[0]) / (b[0] - a[0]);
     const at = k => a[k] + (b[k] - a[k]) * t;
     return {
-      human, moveMs: at(1), hardShare: at(2), holeRate: at(3), thinkRate: at(4), stepMs: at(7),
+      human, moveMs: at(1), hardShare: human <= 10 ? 1 : at(2), holeRate: at(3), thinkRate: at(4), stepMs: at(7),
       limits: { depth: Math.round(at(5)), beam: Math.round(at(6)) },
       // Perfect and good play: Tetrises, back-to-back, perfect clears and
       // early attacks to cancel garbage. Below that: doubles and triples.
@@ -1384,17 +1384,16 @@
     let lastInput = performance.now(), spinDeadline = 0;
     for (let i = 0; i <= move.path.length; i++) {
       if (bot < 100 && i <= airSteps && !state.hurry) {
-        // Move at the level's input pace, then spend the rest of the piece's
-        // time hovering over the target column: gravity can only pull it
-        // straight down there, while during the moves it could catch on the
-        // stack short of its column.
+        // At 0–10% keep normal input spacing and the preview check, but
+        // don't hover over the target while gravity can lock the piece.
+        const promptDrop = level.hardShare === 1 && i === airSteps;
         const nextInput = lastInput + stepMs();
-        let deadline = i < airSteps ? nextInput : Math.max(turnStart + turnMs, nextInput);
+        let deadline = i < airSteps || promptDrop ? nextInput : Math.max(turnStart + turnMs, nextInput);
         if (budget > 0) {
           // Existing waits count toward the gap, even when the next key drops the piece.
           const spacing = isTurn(move.path[i - 1]?.[0]) ? 105 + timingOffset(12)
             : isTurn(move.path[i]?.[0]) ? 70 + timingOffset(10) : 0;
-          const reason = reassess && i === 0 ? 'afterClear' : weigh && i === airSteps ? 'closeCall' : null;
+          const reason = promptDrop ? null : reassess && i === 0 ? 'afterClear' : weigh && i === airSteps ? 'closeCall' : null;
           const beat = reason ? 110 + timingOffset(25) : 0;
           const extra = Math.min(budget, Math.max(beat, lastInput + spacing - deadline));
           deadline += extra;

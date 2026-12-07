@@ -21,6 +21,8 @@ Upgrading from 1.9.18 or earlier? Disable the old **TETR.IO Zen and Private Room
 | **Speed** | Cap the pace from 0.25 to 20 pieces per second, or select Unlimited. The default cap is 2. |
 | **F10** | Focus the Speed slider. Use the arrow keys to adjust it and Escape to return to the game. |
 
+At **0–10% Humanness**, every planned placement ends with a hard drop. Tucks and spins can still use Down to reach the slot before the final move. Above 10%, some pieces can lock naturally. The Speed cap still applies.
+
 The browser remembers your keys and slider settings. For Zen, leave both auto-restart options off.
 
 ## Board setup
