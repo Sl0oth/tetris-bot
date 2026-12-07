@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TETR.IO Bot
+// @name         TETR.IO Bot - Realistic
 // @namespace    tetris-bot
 // @version      1.9.24
-// @description  Reads the TETR.IO board and plays using simulated key presses. The Humanness slider adjusts move timing and strategy, and a separate speed cap limits pieces per second.
+// @description  Varied input timing, occasional corrections and recovery after lag for TETR.IO Zen.
 // @match        https://tetr.io/*
 // @run-at       document-start
 // @grant        none

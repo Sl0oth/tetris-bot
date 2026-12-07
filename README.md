@@ -1,15 +1,22 @@
 # TETR.IO Bot
 
-Install [tetris-bot.user.js](./tetris-bot.user.js) in Tampermonkey to play Zen. The bot reads the board from the game canvas and sends key presses. It runs entirely in the tab. You only need the one script.
+Choose one Tampermonkey script for Zen. Both run entirely in the game tab and include the same Humanness, Speed, Hard drop, T-spin and Mistake controls.
+
+| Edition | Best for |
+| --- | --- |
+| **[Fast](./tetris-bot-fast.user.js)** | Quicker inputs and fewer pauses. |
+| **[Realistic](./tetris-bot-realistic.user.js)** | More varied timing, visible turns and occasional corrections. Includes expanded board detection and recovery after lag. |
+
+**Keep only one script enabled.** If you already have **TETR.IO Bot** or **TETR.IO Zen and Private Room Bot**, disable it before installing either edition. Both editions share your saved settings in the same browser profile.
 
 ## Install
 
 1. Install [Tampermonkey](https://www.tampermonkey.net/). In Brave or Chrome, open the extension details and enable **Allow User Scripts**.
 2. Open **Tampermonkey → Dashboard → Settings**. Set **Config mode** to **Advanced**, choose **UserScripts API Dynamic** under **Content Script API**, then save. This lets the script start before the game creates its canvas.
-3. Open [tetris-bot.user.js](./tetris-bot.user.js) and click **Download raw file**. In **Dashboard → Utilities → Import from file**, select the downloaded file and click **Install**.
+3. Open [Fast](./tetris-bot-fast.user.js) or [Realistic](./tetris-bot-realistic.user.js) and click **Download raw file**. In **Dashboard → Utilities → Import from file**, select the downloaded file and click **Install**.
 4. Reload [TETR.IO](https://tetr.io), open **Zen** and press **F8** to start. Press **F8** again to stop.
 
-Upgrading from 1.9.18 or earlier? Disable the old **TETR.IO Zen and Private Room Bot** entry first. The script was renamed in 1.9.19. Keep only one copy enabled.
+To switch editions, disable the current one in Tampermonkey, enable the other and reload the game.
 
 ## Controls
 
