@@ -5,9 +5,8 @@ const fs = require('node:fs');
 // Exercise the userscript's keyboard path against a preview that advances
 // if gravity locks the piece first. Also usable against the fast branch.
 const file = require.resolve(process.argv[2] || '../tetris-bot.user.js', { paths: [__dirname] });
-const { skill, useNaturalLock } = require(file);
 const source = fs.readFileSync(file, 'utf8').replace('  // debug handle', `
-  window.play = perform;
+  Object.assign(window, { play:perform, skill, useNaturalLock });
   geo = {};
   grabFrame = () => true;
   readQueue = () => window.preview;
@@ -33,6 +32,7 @@ math.random = () => 0.5;
 new Function('window','document','KeyboardEvent','performance','setTimeout','crypto','Math',source)(
   win, doc, Key, { now: () => now }, timer, random, math);
 
+const { skill, useNaturalLock } = win;
 async function run(human, path, deadline = Infinity, stop = Infinity) {
   const { state, CFG } = win.__tbot;
   now = 0; keys = []; lockAt = deadline; cancelAt = stop;
@@ -61,6 +61,17 @@ async function test() {
   assert.deepEqual(await run(50, []), {result:'soft',down:['ArrowDown']});
   assert.deepEqual(await run(10, [], 30), {result:false,down:[]});
   assert.deepEqual(await run(10, ['left'], Infinity, 110), {result:false,down:['ArrowLeft']});
+  const rates = win.__tbot.CFG.rates;
+  rates.hardDrop = 0;
+  assert.deepEqual(await run(0, []), {result:'soft',down:['ArrowDown']});
+  rates.hardDrop = 100;
+  assert.deepEqual(await run(100, []), {result:'hard',down:['Space']});
+  for (const pct of [50, 51]) {
+    rates.hardDrop = pct;
+    assert.equal((await run(10, [])).result, pct === 50 ? 'soft' : 'hard');
+  }
+  rates.hardDrop = null;
+  assert.equal((await run(10, [])).result, 'hard');
   console.log('Hard drops at 0–10%, tucks, 11% boundary, natural locks, stale previews and stop passed.');
 }
 test().catch(err => { console.error(err); process.exitCode = 1; });

@@ -148,7 +148,13 @@ If you've changed TETR.IO's default controls, press **F9** and press your own ke
 
 Drag **Speed** on the bottom-left BOT panel to change the pace during a game. New profiles start at **2 pieces per second**. The slider runs from 0.25 to 20 in quarter-piece steps, with **Unlimited** at the far right. Each browser profile remembers its own cap. **F10** focuses the slider, the arrow keys adjust it, and **Escape** returns focus to the game. Search and input time can reduce the actual rate. Gravity continues while the bot waits.
 
-Drag **Humanness** all the way left to **Instant** for 0% human (perfect play). Drag right for weaker, slower, more human play, as in the skill table above. Your browser remembers the setting. The separate **Speed** cap still applies at every setting. Select **Unlimited** and **Instant** for the fastest play. At **0–10% Humanness**, every planned placement ends with a hard drop. Tucks and spins can still use Down to reach the slot before the final move. Above 10%, some pieces can lock naturally. The Speed cap still applies.
+Open **Settings** to adjust three percentages from 0 to 100. Each slider overrides Humanness independently. Choose **Auto** beside a slider to restore the original behavior. Your browser saves the settings.
+
+- **Hard drop** sets the chance of finishing a placement with a hard drop. At 0%, the piece settles using the game’s lock delay.
+- **T-spin** sets the chance of taking a reachable line-clearing T-spin, including one available through Hold. At 0%, the bot avoids spins whenever another legal move exists.
+- **Mistake** sets the chance of deliberately covering one empty cell on a low stack with no incoming garbage. A selected T-spin takes priority. At 0%, the bot skips intentional mistakes. Ordinary planning errors can still happen.
+
+Drag **Humanness** all the way left to **Instant** for 0% human (perfect play). Drag right for weaker, slower, more human play, as in the skill table above. Your browser remembers the setting. The separate **Speed** cap still applies at every setting. Select **Unlimited** and **Instant** for the fastest play. With Hard drop on **Auto**, every planned placement at **0–10% Humanness** ends with a hard drop. Tucks and spins can still use Down to reach the slot before the final move. Above 10%, some pieces can lock naturally. The Speed cap still applies.
 
 Open **Settings** in the BOT panel for **Auto-restart Quick Play**. When enabled on the Quick Play screen, the bot clicks **Start**, then **Again** after each round. By default it picks a fresh delay of 1–60 seconds for each match. The menu also offers fixed delays. Uncheck the setting to finish the current round without starting another, or press **F8** to stop the bot and auto-restart together.
 

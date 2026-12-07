@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TETR.IO Bot
 // @namespace    tetris-bot
-// @version      1.9.22
+// @version      1.9.23
 // @description  Reads the TETR.IO board and plays using simulated key presses. The Humanness slider adjusts move timing and strategy, and a separate speed cap limits pieces per second.
 // @match        https://tetr.io/*
 // @run-at       document-start
@@ -31,6 +31,7 @@
   // ---------------------------------------------------------------------------
   const CFG = {
     toggleKey: 'F8',
+    rates: { hardDrop: null, tSpin: null, mistake: null }, // null follows the original planner
     maxPps: 2,          // initial pieces per second cap; saved settings override it
     botPercent: 0,      // Saved planner strength, inverse of the Humanness slider
     keyHoldMs: 0,       // how long each key is held down (0 = one event-loop turn; TETR.IO still sees every tap)
@@ -931,7 +932,7 @@
   // On a low stack, only a few piece counts can fill a whole number of rows.
   // Search those finishes separately so the normal beam cannot discard a
   // winning setup just because it blocks the usual right-hand well.
-  function perfectClearMove(board, cur, hold, queue, canHold, start, pressure) {
+  function perfectClearMove(board, cur, hold, queue, canHold, start, pressure, openings) {
     const firstRow = board.findIndex(row => row !== 0);
     if (firstRow < H - 4 || !CFG.w.perfectClear) return null;
     let occupied = 0;
@@ -947,9 +948,9 @@
     let budget = 120;
     function finish(b, piece, held, qi, left, rowsLeft, first) {
       if (!piece || budget-- <= 0) return null;
-      for (const o of turnOptions(piece, held, queue, qi, canHold)) {
-        const root = left === remaining;
-        const moves = placementsB(b, o.piece, root && !o.useHold ? start : null, root);
+      const root = left === remaining;
+      for (const o of (root && openings) || turnOptions(piece, held, queue, qi, canHold)) {
+        const moves = o.moves || placementsB(b, o.piece, root && !o.useHold ? start : null, root);
         for (const a of moves) {
           const nextRows = rowsLeft - a.lines;
           if (a.board.some((row, y) => row && y < H - nextRows)) continue;
@@ -976,7 +977,7 @@
   // `chain` ({ b2b, combo }): the current back-to-back streak and combo.
   function bestMoveB(b, cur, hold, queue, canHold = true, start = null, pressure = 0, vary = false, style = null, limits = null, chain = null) {
     const w = CFG.w, tetrisOnly = style === 'tetris', attackModel = !style && w.attackModel;
-    const finish = !style && perfectClearMove(b, cur, hold, queue, canHold, start, pressure);
+    const finish = !style && perfectClearMove(b, cur, hold, queue, canHold, start, pressure, limits?.openings);
     if (finish) return { ...finish, score: w.perfectClear };
     let beam = [{ b, cur, hold, qi: 0, acc: 0, first: null, b2b: chain?.b2b ?? -1, combo: chain?.combo ?? -1, pend: pressure }];
     let last = null;
@@ -985,8 +986,8 @@
       const kids = new Map();
       for (const n of beam) {
         if (!n.cur) continue;
-        for (const o of turnOptions(n.cur, n.hold, queue, n.qi, canHold)) {
-          for (const a of placementsB(n.b, o.piece, d === 0 && !o.useHold ? start : null, d === 0)) {
+        for (const o of (d === 0 && limits?.openings) || turnOptions(n.cur, n.hold, queue, n.qi, canHold)) {
+          for (const a of o.moves || placementsB(n.b, o.piece, d === 0 && !o.useHold ? start : null, d === 0)) {
             let clearValue, b2b = n.b2b, combo = n.combo, pend = n.pend;
             if (attackModel) {
               const sent = attackFor(a.lines, a.spin, a.lines > 0 && !a.board[H - 1], b2b, combo);
@@ -1078,7 +1079,9 @@
     const a = SKILL[i], b = SKILL[i + 1], t = (human - a[0]) / (b[0] - a[0]);
     const at = k => a[k] + (b[k] - a[k]) * t;
     return {
-      human, moveMs: at(1), hardShare: human <= 10 ? 1 : at(2), holeRate: at(3), thinkRate: at(4), stepMs: at(7),
+      human, moveMs: at(1), thinkRate: at(4), stepMs: at(7),
+      hardShare: CFG.rates.hardDrop === null ? (human <= 10 ? 1 : at(2)) : CFG.rates.hardDrop / 100,
+      holeRate: CFG.rates.mistake === null ? at(3) : CFG.rates.mistake / 100,
       limits: { depth: Math.round(at(5)), beam: Math.round(at(6)) },
       // Perfect and good play: Tetrises, back-to-back, perfect clears and
       // early attacks to cancel garbage. Below that: doubles and triples.
@@ -1090,43 +1093,54 @@
   const paceLabel = bot => bot === 100 ? 'Full speed' : (moveTime(bot) / 1000).toFixed(2) + ' s/piece';
   const strategyLabel = bot => (100 - bot) + '% human · ' + skill(bot).label;
 
+  // Roll once per opportunity. Restrict only the current move, including
+  // the perfect-clear search. Later pieces still get their own decision.
+  function spinChoices(bits, piece, hold, queue, canHold, pose, random) {
+    const options = turnOptions(piece, hold, queue, 0, canHold);
+    if (!options.some(o => o.piece === 'T')) return null;
+    for (const o of options) o.moves = placementsB(bits, o.piece, o.useHold ? null : pose, true);
+    const clears = m => m.spin && m.lines;
+    const take = options.some(o => o.moves.some(clears)) && random() < CFG.rates.tSpin / 100;
+    const openings = options.map(o => ({ ...o, moves: o.moves.filter(m => take ? clears(m) : !m.spin) }));
+    // If every legal move spins, keep playing instead of returning no move.
+    return { openings: openings.some(o => o.moves.length) ? openings : options, take };
+  }
+
   function createPlanner(random = Math.random) {
     let credit = 0, threshold = 0.8 + random() * 0.4;
     return {
       choose(board, piece, hold, queue, canHold, pose, bot, pressure = 0, chain = null) {
         const s = skill(bot), bits = toBits(board), before = feats(bits);
         // Occasionally consider a near-tie on a low, clean board.
-        const vary = s.human > 0 && !pressure && before.holes === 0 && Math.max(...before.h) < 7 && random() < 0.02;
+        const vary = CFG.rates.mistake !== 0 && s.human > 0 && !pressure && before.holes === 0 && Math.max(...before.h) < 7 && random() < 0.02;
         if (vary) s.limits.alternateGap = 8;
-        if (s.style !== 'mixed') {
-          const move = bestMove(board, piece, hold, queue, canHold, pose, pressure, vary, s.style, s.limits, chain);
-          return move && { ...move, holeGain: feats(toBits(move.board)).holes - before.holes };
-        }
-        const due = !pressure && s.holeRate > 0 && credit + s.holeRate >= threshold && Math.max(...before.h) < 10;
+        const spins = CFG.rates.tSpin === null ? null : spinChoices(bits, piece, hold, queue, canHold, pose, random);
+        if (spins) s.limits.openings = spins.openings;
+        const safe = !spins?.take && !pressure && Math.max(...before.h) < 10;
+        const due = safe && s.holeRate > 0 && (CFG.rates.mistake === null
+          ? s.style === 'mixed' && credit + s.holeRate >= threshold
+          : random() < s.holeRate);
         if (due) {
           // A deliberate mistake: the tidiest placement that covers one cell.
           let slip = null;
-          for (const option of turnOptions(piece, hold, queue, 0, canHold)) {
-            const moves = placementsB(bits, option.piece, option.useHold ? null : pose, true);
-            for (const m of moves) {
+          for (const { moves, ...option } of spins?.openings || turnOptions(piece, hold, queue, 0, canHold)) {
+            for (const m of moves || placementsB(bits, option.piece, option.useHold ? null : pose, true)) {
               const f = feats(m.board), height = Math.max(...f.h);
               const gain = f.holes - before.holes;
               if (gain !== 1 || height >= 11) continue;
               let roughness = 0;
               for (let x = 1; x < W; x++) roughness += (f.h[x] - f.h[x-1]) ** 2;
               const score = 85 * m.lines - 900 * f.holes - 12 * f.covered - 4 * roughness - 6 * height - m.path.length;
-              if (!slip || score > slip.score) slip = { ...option, ...m, score, holeGain:gain, holdAfter:option.hold };
+              if (!slip || score > slip.score) slip = { ...option, ...m, score, mistake:true, holeGain:gain, holdAfter:option.hold };
             }
           }
           if (slip) return { ...slip, board:fromBits(slip.board) };
         }
-        // Otherwise plan ahead like a player: doubles are routine, triples
-        // come up, and a Tetris is taken when an I arrives for a ready stack.
-        const move = bestMove(board, piece, hold, queue, canHold, pose, pressure, vary, 'mixed', s.limits);
+        const move = bestMove(board, piece, hold, queue, canHold, pose, pressure, vary, s.style, s.limits, chain);
         return move && { ...move, holeGain: feats(toBits(move.board)).holes - before.holes };
       },
       locked(bot, holeGain) {
-        const rate = skill(bot).holeRate;
+        const rate = CFG.rates.mistake === null ? skill(bot).holeRate : 0;
         if (!rate) {
           credit = 0;
         } else if (holeGain > 0) {
@@ -1386,7 +1400,7 @@
       if (bot < 100 && i <= airSteps && !state.hurry) {
         // At 0–10% keep normal input spacing and the preview check, but
         // don't hover over the target while gravity can lock the piece.
-        const promptDrop = level.hardShare === 1 && i === airSteps;
+        const promptDrop = level.human <= 10 && !naturalLock && i === airSteps;
         const nextInput = lastInput + stepMs();
         let deadline = i < airSteps || promptDrop ? nextInput : Math.max(turnStart + turnMs, nextInput);
         if (budget > 0) {
@@ -2029,11 +2043,61 @@
     speedSlider.setAttribute('aria-valuetext', label);
     speedValue.textContent = label;
   }
+  function addRateControls(settings) {
+    for (const [key, name, hint] of [
+      ['hardDrop', 'Hard drop', 'Chance to finish with a hard drop instead of waiting for lock.'],
+      ['tSpin', 'T-spin', 'Chance to take an available line-clearing T-spin, including Hold.'],
+      ['mistake', 'Mistake', 'Chance to leave one extra hole on a low stack without incoming garbage.']
+    ]) {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:grid;grid-template-columns:68px minmax(60px,1fr) 36px 44px;align-items:center;gap:5px;margin:6px 0';
+      row.title = hint;
+      const slider = document.createElement('input');
+      slider.type = 'range';
+      slider.min = '0';
+      slider.max = '100';
+      slider.setAttribute('aria-label', name);
+      slider.setAttribute('aria-description', hint);
+      slider.style.cssText = 'width:100%;margin:0;accent-color:#65da99;cursor:pointer;touch-action:none';
+      const value = document.createElement('output');
+      value.style.cssText = 'text-align:right;font-variant-numeric:tabular-nums';
+      const auto = document.createElement('button');
+      auto.type = 'button';
+      auto.textContent = 'Auto';
+      auto.setAttribute('aria-label', 'Reset ' + name + ' to Auto');
+      auto.style.cssText = 'border:1px solid #59636c;border-radius:4px;padding:2px 0;font:inherit;cursor:pointer';
+      function render() {
+        const n = CFG.rates[key];
+        slider.value = String(n ?? 50);
+        slider.style.opacity = n === null ? '0.55' : '1';
+        slider.setAttribute('aria-valuetext', n === null ? 'Auto' : n + '%');
+        value.textContent = n === null ? '—' : n + '%';
+        auto.disabled = n === null;
+        auto.style.background = n === null ? '#65da99' : 'transparent';
+        auto.style.color = n === null ? '#101615' : 'white';
+      }
+      function set(n) {
+        CFG.rates[key] = n;
+        try { localStorage.setItem(RATE_STORE, JSON.stringify(CFG.rates)); } catch { /* session only */ }
+        render();
+      }
+      slider.addEventListener('input', () => set(slider.valueAsNumber));
+      // Clicking the resting thumb at 50% must also switch out of Auto.
+      slider.addEventListener('click', () => { if (CFG.rates[key] === null) set(slider.valueAsNumber); });
+      auto.addEventListener('click', () => set(null));
+      row.append(name, slider, value, auto);
+      settings.append(row);
+      render();
+    }
+  }
+
   function showHumanness() {
     const bot = CFG.botPercent;
     styleSlider.value = String(100 - bot);
     styleValue.textContent = strategyLabel(bot) + ' · ' + paceLabel(bot);
     styleSlider.setAttribute('aria-valuetext', styleValue.textContent);
+    const human = 100 - bot;
+    styleValue.textContent += ' · Fucks given: ' + Math.max(0, Math.ceil((human - 15) / 30));
   }
   let controlsObserver;
   function mountControls() {
@@ -2064,7 +2128,7 @@
       badge.id = 'tbot-controls';
       badge.style.cssText = 'all:initial;display:block;position:fixed;inset:auto auto 8px 8px;margin:0;padding:0;border:0;width:max-content;max-width:calc(100vw - 16px);background:transparent;z-index:2147483647;pointer-events:auto';
       const panel = document.createElement('div');
-      panel.style.cssText = 'box-sizing:border-box;padding:8px 12px;font:13px/1.4 system-ui,sans-serif;color:white;background:#171a1ef5;border:1px solid #555;border-radius:6px;user-select:none;color-scheme:dark';
+      panel.style.cssText = 'box-sizing:border-box;max-height:calc(100vh - 16px);overflow:auto;padding:8px 12px;font:13px/1.4 system-ui,sans-serif;color:white;background:#171a1ef5;border:1px solid #555;border-radius:6px;user-select:none;color-scheme:dark';
       badge.attachShadow({ mode: 'open' }).appendChild(panel);
       toggleButton = document.createElement('button');
       toggleButton.type = 'button';
@@ -2114,6 +2178,7 @@
       summary.textContent = 'Settings';
       summary.style.cursor = 'pointer';
       settings.append(summary);
+      addRateControls(settings);
       for (const [key, title, enabled] of [[AUTO_STORE, 'Auto-restart Quick Play', autoQuickPlay],
           [LEAGUE_STORE, 'Auto-restart 1v1', autoLeague]]) {
         const autoLabel = document.createElement('label');
@@ -2180,6 +2245,14 @@
   const KEY_STORE = 'tbot.keys.v1';
   const SPEED_STORE = 'tbot.maxPps.v1';
   const STYLE_STORE = 'tbot.humanness.v1';
+  const RATE_STORE = 'tbot.rates.v1';
+  try {
+    const saved = JSON.parse(localStorage.getItem(RATE_STORE));
+    for (const key of Object.keys(CFG.rates)) {
+      const n = saved?.[key];
+      if (Number.isInteger(n) && n >= 0 && n <= 100) CFG.rates[key] = n;
+    }
+  } catch { /* Invalid or unavailable storage leaves each setting on Auto. */ }
   try {
     const value = Number(localStorage.getItem(STYLE_STORE));
     if (Number.isInteger(value) && value >= 0 && value <= 100) CFG.botPercent = value;
