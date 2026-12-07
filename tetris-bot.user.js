@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TETR.IO Bot
+// @name         TETR.IO Zen and Private Room Bot
 // @namespace    tetris-bot
-// @version      1.9.21
-// @description  Reads the TETR.IO board and plays using simulated key presses. The Humanness slider adjusts move timing and strategy, and a separate speed cap limits pieces per second.
+// @version      1.9.13
+// @description  Plays TETR.IO Zen and private rooms using on-screen board reads. The Humanness slider adjusts move timing and strategy, and a separate speed cap limits pieces per second.
 // @match        https://tetr.io/*
 // @run-at       document-start
 // @grant        none
@@ -136,7 +136,7 @@
     let x = 0, y = 0, w = off.width, h = off.height;
     if (baseGeo && !full) {
       const C = baseGeo.cell;
-      x = Math.max(0, Math.floor(baseGeo.x0 - (baseGeo.wideMeter ? 7 : 5) * C - 24)); y = Math.max(0, Math.floor(baseGeo.y0 - 3.5 * C - 24));
+      x = Math.max(0, Math.floor(baseGeo.x0 - 5 * C - 24)); y = Math.max(0, Math.floor(baseGeo.y0 - 3.5 * C - 24));
       w = Math.min(off.width, Math.ceil(baseGeo.x0 + 16 * C + 24)) - x; h = Math.min(off.height, Math.ceil(baseGeo.y0 + 20 * C + 24)) - y;
     }
     offCtx.clearRect(x, y, w, h);
@@ -164,7 +164,7 @@
     state.noQueue = 0;
   }
   const cellOk = g => !trustedCell || Math.abs(g.cell - trustedCell) / trustedCell < 0.03;
-  // On split boards the player is on the left. Solo
+  // From either seat of a standard duel, our board is on the left. Solo
   // and Quick Play center it. Allow a cell of shake around the midpoint.
   // This check runs on full frames, before an opponent can become baseGeo.
   const onPlayerSide = (left, cell) => left + W * cell / 2 <= frame.width / 2 + cell;
@@ -182,25 +182,23 @@
     if (g && (!cellOk(g) || !hasQueueAt(g))) g = null;
     if (g && !trustedCell) trustedCell = g.cell;   // only the strict search sets the size
     if (!g) g = findBoardByBottom();
-    if (!g) g = findBoardByBottom(true);
     if (g) baseGeo = g;
     return g;
   }
 
-  // A beveled floor is visible even when the side walls are interrupted.
-  // Search the standard frame first so colored scenery cannot displace it.
-  function findBoardByBottom(amber = false) {
-    const rim = amber ? isAmber : isWhite;
+  // Fallback full search from the bottom edge (a white line exactly 10 cells
+  // wide that badges never cover), verified like trackBoard.
+  function findBoardByBottom() {
     const { width, height } = frame;
     const cands = [];
     for (let y = 40; y < height - 2; y++) {
       let s = -1;
       for (let x = 0; x <= width; x++) {
-        const on = x < width && rim(x, y) && !rim(x, y - 3);
+        const on = x < width && isWhite(x, y) && !isWhite(x, y - 3);
         if (on && s < 0) s = x;
         if (!on && s >= 0) {
           const L = x - s;
-          if (L >= 100 && L <= width * 0.6 && (amber || onPlayerSide(s, L / W))) cands.push({ x: s, y, L });
+          if (L >= 100 && L <= width * 0.6 && onPlayerSide(s, L / W)) cands.push({ x: s, y, L });
           s = -1;
         }
       }
@@ -213,30 +211,16 @@
       const sideY = c.y - Math.round(c.L / W);
       const limit = Math.ceil(c.L / W / 2);
       let left = c.x, right = c.x + c.L - 1;
-      while (left > Math.max(0, c.x - limit) && !rim(left, sideY)) left--;
-      while (right < Math.min(width - 1, c.x + c.L + limit) && !rim(right, sideY)) right++;
-      if (rim(left, sideY) && rim(right, sideY) &&
-          !rim(left + 1, sideY) && !rim(right - 1, sideY)) {
+      while (left > Math.max(0, c.x - limit) && !isWhite(left, sideY)) left--;
+      while (right < Math.min(width - 1, c.x + c.L + limit) && !isWhite(right, sideY)) right++;
+      if (isWhite(left, sideY) && isWhite(right, sideY) &&
+          !isWhite(left + 1, sideY) && !isWhite(right - 1, sideY)) {
         x0 = left + 1;
         boardWidth = right - x0;
       }
       const cell = boardWidth / W, y0 = Math.round(c.y - H * cell);
-      if (y0 < 0) continue;
-      let wideMeter = false;
-      if (amber) {
-        // Reject the small background boards. A large off-center playfield
-        // must also have the inset meter and a matching right wall.
-        if (H * cell < height * 0.45) continue;
-        let sides = 0, meter = 0;
-        for (let row = 0; row < H; row++) {
-          const y = y0 + (row + 0.5) * cell;
-          if (rim(x0 - 1, y) && rim(x0 + boardWidth, y)) sides++;
-          if (rim(x0 - 1.1 * cell, y)) meter++;
-        }
-        wideMeter = meter >= 12;
-        if (sides < 12 || (!onPlayerSide(x0, cell) && (!wideMeter || boardWidth < width * 0.23))) continue;
-      } else if (!onPlayerSide(x0, cell)) continue;
-      const g = trackBoard(amber ? { x0, y0, cell, amber, wideMeter } : { x0, y0, cell });
+      if (y0 < 0 || !onPlayerSide(x0, cell)) continue;
+      const g = trackBoard({ x0, y0, cell });
       if (!g || !cellOk(g)) continue;
       if (hasQueueAt(g)) return g;
     }
@@ -248,15 +232,7 @@
     return d[i] > 200 && d[i + 1] > 200 && d[i + 2] > 200;
   }
 
-  // The orange frame fades toward the floor and can turn red. Keep this separate from
-  // tile colors and the white-frame search.
-  function isAmber(x, y) {
-    const i = (((y | 0) - frame.oy) * frame.width + ((x | 0) - frame.ox)) * 4, d = frame.data;
-    const r = d[i], g = d[i + 1], b = d[i + 2];
-    return r >= 150 && r > g + 32 && ((g >= 75 && g > b + 16) || (g < 90 && b < 60));
-  }
-
-  // Score shifts of the base geometry by how well the left edge (frame line,
+  // Score shifts of the base geometry by how well the left edge (white line,
   // board to its right) and the bottom edge line up.
   // Shifts are tried nearest-first from where the board was last seen; a
   // near-perfect match ends the search early (the board is usually still).
@@ -264,7 +240,6 @@
   const SHIFTS = [];
   for (let dy = -12; dy <= 12; dy++) for (let dx = -8; dx <= 8; dx++) SHIFTS.push([dx, dy]);
   function trackBoard(b) {
-    const rim = b.amber ? isAmber : isWhite;
     const C = b.cell, hPx = Math.round(20 * C), wPx = Math.round(10 * C);
     const maxScore = (hPx - 4) / 2 + (wPx - 4) / 2;
     const x1 = frame.ox + frame.width, y1 = frame.oy + frame.height;
@@ -275,12 +250,12 @@
       const lx = b.x0 - 1 + dx, top = b.y0 + dy, by = top + hPx;
       if (lx < frame.ox + 4 || top < frame.oy || by >= y1 || lx + wPx + 4 >= x1) continue;
       let s = 0;
-      for (let x = lx + 4; x < lx + wPx; x += 2) if (rim(x, by) && !rim(x, by - 3)) s++;
+      for (let x = lx + 4; x < lx + wPx; x += 2) if (isWhite(x, by) && !isWhite(x, by - 3)) s++;
       // On entry the entire board slides upward. Its tall side alone can
       // match a stale position even when the sampled floor is the nameplate.
       if (s < (wPx - 4) / 2 * 0.35) continue;
-      for (let y = top + 2; y < by - 2; y += 2) if (rim(lx, y) && !rim(lx + 3, y)) s++;
-      if (s > bestScore) { bestScore = s; best = { ...b, x0: b.x0 + dx, y0: b.y0 + dy }; lastShift = [dx, dy]; }
+      for (let y = top + 2; y < by - 2; y += 2) if (isWhite(lx, y) && !isWhite(lx + 3, y)) s++;
+      if (s > bestScore) { bestScore = s; best = { x0: b.x0 + dx, y0: b.y0 + dy, cell: C }; lastShift = [dx, dy]; }
       if (s >= maxScore * 0.95) break;
     }
     return bestScore >= maxScore * 0.6 ? best : null;
@@ -372,33 +347,27 @@
   function readQueue() {
     const q = [];
     for (let k = 0; k < 5; k++) {
-      const p = geo.wideMeter ? pieceAt(13.18, 2.56 + 3 * k) : pieceAt(13.35, 2.31 + 3 * k);
+      const p = pieceAt(13.35, 2.31 + 3 * k);
       if (!p) return null;
       q.push(p);
     }
     return q;
   }
 
-  // The wider meter pushes Hold farther left. Sampling the normal slot
-  // there would include the orange frame and turn a locked hold into an L.
-  function holdCenter() {
-    return geo.wideMeter ? [-3.95, 2.56] : [-2.65, 2.31];
-  }
-
   function readHold() {
-    return pieceAt(...holdCenter()) ?? null;
+    const p = pieceAt(-2.65, 2.31);
+    return p === undefined ? null : p;
   }
 
   // Hold box: a piece letter, 'empty', or 'locked' (greyed: hold already used
   // for the current piece, contents not readable).
   function readHoldState() {
-    const [hx, hy] = holdCenter();
-    const p = pieceAt(hx, hy);
+    const p = pieceAt(-2.65, 2.31);
     if (p) return p;
     const { x0, y0, cell: C } = geo;
-    const cx = x0 + hx * C, cy = y0 + hy * C;
+    const cx = x0 - 2.65 * C, cy = y0 + 2.31 * C;
     let grey = 0;
-    // The gray incoming meter can border the hold box. Only the
+    // In a duel, the gray incoming meter borders the hold box. Only the
     // interior can tell us that a gray held piece is actually present.
     for (let y = cy - 0.9 * C; y < cy + 0.9 * C; y += 2)
       for (let x = cx - 1.25 * C; x < cx + 1.25 * C; x += 2) {
@@ -1042,10 +1011,7 @@
         return { ...next, score: candidate.score, alternate: true };
       }
     }
-    // Timing hint only. Different continuations of one landing are not a choice.
-    const closeCall = last.some(c => best.score - c.score <= 8 && c.first !== best.first &&
-      c.first.board.some((row, i) => row !== best.first.board[i]));
-    return { ...best.first, score: best.score, closeCall };
+    return { ...best.first, score: best.score };
   }
 
   // Array-board wrappers (screen reader / simulator use 0/1 rows).
@@ -1163,18 +1129,7 @@
   // ---------------------------------------------------------------------------
   // Input
   // ---------------------------------------------------------------------------
-  // Measure only unexpected timer delay. Intentional timing and speed caps
-  // do not count as lag. Unwind through the keyup handlers before resyncing.
-  const stallMs = 180;
-  class FrameStall extends Error {
-    constructor(late) { super('Delayed game input'); this.late = Math.round(late); }
-  }
-  async function sleep(ms, since = performance.now()) {
-    const due = since + ms;
-    await new Promise(resolve => setTimeout(resolve, ms));
-    const late = performance.now() - due;
-    if (late >= stallMs && state.on && window.__tbotId === myId) throw new FrameStall(late);
-  }
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   function fire(type, k) {
     const ev = new KeyboardEvent(type, { key: k.key, code: k.code, keyCode: k.keyCode, which: k.keyCode, bubbles: true, cancelable: true });
@@ -1182,30 +1137,13 @@
     (target || document.body).dispatchEvent(ev);
   }
 
-  // Keep timing draws separate from the planner's and trial routes' Math.random().
-  const timingSample = new Uint32Array(1);
-  function timingOffset(radius) {
-    if (!radius) return 0;
-    const roll = crypto.getRandomValues(timingSample)[0] / 2 ** 32;
-    return Math.floor(roll * (2 * radius + 1)) - radius;
-  }
-
   // Key events sent back to back in one task get lost (misdrops), and so do
   // busy-waited ones: the game needs the event loop between events, so the
   // minimum is a setTimeout(0) (~4 ms) per event.
-  async function tap(name, spread = 0) {
+  async function tap(name) {
     const k = CFG.keys[name];
-    // Center zero-delay taps around the browser's ~4 ms timer floor.
-    const delay = base => Math.max(base, spread) + timingOffset(spread);
-    const hold = delay(CFG.keyHoldMs), gap = delay(CFG.keyGapMs);
-    const pressed = performance.now();
-    fire('keydown', k);
-    try {
-      await sleep(hold, pressed);
-    } finally {
-      fire('keyup', k);
-    }
-    await sleep(gap);
+    fire('keydown', k); await sleep(CFG.keyHoldMs);
+    fire('keyup', k); await sleep(CFG.keyGapMs);
   }
 
   // Does the screen show piece `p` exactly on these board cells?
@@ -1232,7 +1170,7 @@
     fire('keydown', k);
     let ok = false;
     try {
-      await sleep(CFG.keyHoldMs, t0);
+      await sleep(CFG.keyHoldMs);
       do {
         if (!state.on || window.__tbotId !== myId) return false;
         if (grabFrame() && geo) {
@@ -1290,55 +1228,7 @@
     return hardShare < 1 && Math.random() >= hardShare;
   }
 
-  // Try one neighboring lane only after the planned approach is complete.
-  // Recheck the piece on both sides of the reversal before committing to a drop.
-  let nextCorrection = 8;
-  // A freeze can leave a shifted piece above row zero in a low-gravity game.
-  // This hint only identifies pixels to check, never a move to replay.
-  let lastAirInput = null;
-  async function reconsider(move, board, q, bot, spread) {
-    const { piece, rot, bx, by } = move;
-    const live = () => state.on && state.cur && window.__tbotId === myId && bot === CFG.botPercent;
-    const refresh = () => live() && grabFrame() && geo && shiftedBy(q, readQueue(), move.qUsed);
-    const observe = x => {
-      const act = detectActive(piece, [null, rot, x, SPAWN_Y]);
-      const pose = act && poseOf(piece, act.cells);
-      return pose && pose.rot === rot && pose.bx === x ? pose : null;
-    };
-    // The final airborne step just verified the preview on this frame.
-    const here = observe(bx);
-    if (!here || by - here.by < 6 || readGarbagePressure()) return true; // Skip an uncertain or low approach.
-    const bits = toBits(board), shape = PIECE[piece][rot];
-    // Prefer a slight overshoot. Avoid walls, overhangs and deep wells.
-    const direction = Math.sign(bx - SPAWN_X) || (timingOffset(1) < 0 ? -1 : 1);
-    const step = [direction, -direction].find(dx => {
-      let y = here.by;
-      while (fitsP(bits, shape, bx + dx, y)) y++;
-      return y - here.by >= 6 && Math.abs(y - 1 - by) <= 3;
-    });
-    if (!step) return true;
-    nextCorrection = state.placed + Math.round((1 + timingOffset(30) / 100) / Math.max(0.08, skill(bot).thinkRate));
-    const start = performance.now();
-    lastAirInput = { piece, step:[null, rot, bx + step, here.by], q, used:move.qUsed };
-    await tap(step < 0 ? 'left' : 'right', spread);
-    if (!live()) return false;
-    await sleep(115 + timingOffset(25));
-    const there = refresh() && observe(bx + step);
-    if (!there || by - there.by < 4) return false;
-    const reversal = performance.now();
-    lastAirInput = { piece, step:[null, rot, bx, there.by], q, used:move.qUsed };
-    await tap(step < 0 ? 'right' : 'left', spread);
-    if (!live()) return false;
-    await sleep(40 + timingOffset(8));
-    if (!refresh() || !observe(bx)) return false;
-    state.dropCounts.reconsidered++;
-    trace('correction', { piece, from:bx + step, to:bx, pause:Math.round(reversal - start) });
-    return true;
-  }
-
-  const isTurn = key => key === 'cw' || key === 'ccw' || key === 'flip';
-
-  async function perform(move, q, naturalLock, pressure, turnStart, bot, board) {
+  async function perform(move, q, naturalLock, trial, turnStart, bot) {
     // Each input takes at least the level's step time, but gravity sets a
     // limit: all moves must finish before the piece can fall onto the stack
     // (half the rows to its landing, at the measured fall speed).
@@ -1346,42 +1236,22 @@
     const nAir = air < 0 ? move.path.length : air, firstY = move.path.length ? move.path[0][3] : move.by;
     const level = skill(bot);
     const gravityLimit = state.msPerRow * Math.max(1, (move.by - firstY) / 2) / Math.max(1, nAir);
-    // Pair inputs in shorter bursts while the settled stack is at least 15 rows high.
-    // Keep the existing random draws and gravity limit, and reset each turn.
-    const nearTop = board.slice(0, H - 15 + 1).some(row => row.some(Boolean));
-    let beat = 0;
-    const stepMs = () => {
-      const pace = nearTop ? (beat++ % 2 ? 0.80 : 0.95) : 1;
-      return Math.min(level.stepMs * (0.95 + Math.random() * 0.10) * pace, gravityLimit);
-    };
-    const turnMs = level.moveMs * (0.96 + Math.random() * 0.08) * (nearTop ? 0.88 : 1);
-    // No extra waits on Instant, during a gravity replan or when gravity limits the step.
-    const spread = state.hurry || gravityLimit < level.stepMs ? 0 : Math.min(4, Math.floor(level.stepMs / 8));
-    const correctionDue = bot < 100 && state.placed >= nextCorrection && !pressure && !state.hurry && !state.blind &&
-      !move.spin && !move.lines && air < 0 && state.msPerRow >= 100 &&
-      !board.slice(0, H - CFG.w.tallFrom + 1).some(row => row.some(Boolean));
-
-    // Only spend extra time in open air. Rotation spacing and one possible
-    // thinking beat share a budget, separate from corrections and T-spins.
-    const startY = move.useHold ? SPAWN_Y : state.curPos?.by ?? move.path[0]?.[3] ?? SPAWN_Y;
-    const relaxed = bot < 100 && !pressure && !state.hurry && !state.blind && !naturalLock &&
-      !correctionDue && !move.spin && air < 0 && move.by - startY >= 6 && state.msPerRow >= 100 &&
-      !board.slice(0, H - CFG.w.dangerFrom + 1).some(row => row.some(Boolean));
-    let budget = relaxed ? 160 : 0;
-    const reassess = relaxed && state.lastMove?.lines >= 2 && timingOffset(4) < 0;
-    const weigh = relaxed && !reassess && !move.lines && (move.closeCall || move.alternate) && timingOffset(1) === 0;
-    lastAirInput = null;
-    if (move.useHold) await tap('hold', spread);
+    const stepMs = () => Math.min(level.stepMs * (0.95 + Math.random() * 0.10), gravityLimit);
+    const turnMs = level.moveMs * (0.96 + Math.random() * 0.08);
+    if (move.useHold) await tap('hold');
+    if (trial) {
+      for (const key of [...trial.out, null, ...trial.back]) {
+        if (!state.on || window.__tbotId !== myId || bot !== CFG.botPercent) return false;
+        if (key) { await tap(key); await sleep(stepMs()); }
+        else await sleep(Math.min(moveTime(bot) / 5, 90 + Math.random() * 100));
+      }
+      state.dropCounts.reconsidered++;
+    }
     // Space the airborne inputs over the turn. Finish a tuck promptly once
     // Down has put the piece on the stack and the game's lock timer is running.
     const softIndex = move.path.findIndex(([key]) => key === 'soft');
     const airSteps = softIndex < 0 ? move.path.length : softIndex;
-    const lastTurn = air < 0 ? -1 : move.path.findLastIndex(([key]) => isTurn(key));
-    const showTurn = air >= 0 && lastTurn > air && bot < 100 && !pressure && !nearTop &&
-      !state.hurry && !state.blind && state.msPerRow >= 100;
-    const samePiece = () => state.on && state.cur && window.__tbotId === myId && bot === CFG.botPercent &&
-      grabFrame() && geo && shiftedBy(q, readQueue(), move.qUsed);
-    let lastInput = performance.now(), spinDeadline = 0;
+    let lastInput = performance.now();
     for (let i = 0; i <= move.path.length; i++) {
       if (bot < 100 && i <= airSteps && !state.hurry) {
         // Move at the level's input pace, then spend the rest of the piece's
@@ -1389,18 +1259,7 @@
         // straight down there, while during the moves it could catch on the
         // stack short of its column.
         const nextInput = lastInput + stepMs();
-        let deadline = i < airSteps ? nextInput : Math.max(turnStart + turnMs, nextInput);
-        if (budget > 0) {
-          // Existing waits count toward the gap, even when the next key drops the piece.
-          const spacing = isTurn(move.path[i - 1]?.[0]) ? 105 + timingOffset(12)
-            : isTurn(move.path[i]?.[0]) ? 70 + timingOffset(10) : 0;
-          const reason = reassess && i === 0 ? 'afterClear' : weigh && i === airSteps ? 'closeCall' : null;
-          const beat = reason ? 110 + timingOffset(25) : 0;
-          const extra = Math.min(budget, Math.max(beat, lastInput + spacing - deadline));
-          deadline += extra;
-          budget -= extra;
-          if (reason) trace('think', { reason, ms:Math.round(extra), piece:move.piece });
-        }
+        const deadline = i < airSteps ? nextInput : Math.max(turnStart + turnMs, nextInput);
         while (performance.now() < deadline && state.cur && state.on && window.__tbotId === myId && bot === CFG.botPercent) {
           await sleep(Math.min(40, deadline - performance.now()));
         }
@@ -1428,63 +1287,24 @@
       if (!state.on || window.__tbotId !== myId || bot !== CFG.botPercent) return false;
       if (i === move.path.length) break;
       const [name, rot, bx, by] = move.path[i];
-      // First Down starts both limits. Keep the original T-spin timing when
-      // rushed, and share its 120 ms pre-turn budget across repeated kicks.
-      if (i === air && bot < 100 && !state.hurry && (showTurn || move.spin)) {
-        spinDeadline = performance.now() + 120;
-      }
-      if (spinDeadline && isTurn(name)) {
-        const beat = i !== air + 1 ? 40 + timingOffset(8)
-          : (showTurn && i === lastTurn ? 96 : 72) + timingOffset(12);
-        const wait = Math.min(beat, spinDeadline - performance.now());
-        if (wait > 0) await sleep(wait);
-        if (!samePiece()) return false;
-        trace('spinBeat', { key:name, ms:Math.max(0, Math.round(wait)), piece:move.piece, spin:move.spin, lines:move.lines });
-      }
-      if (name !== 'soft') {
-        if (i < airSteps) lastAirInput = { piece:move.piece, step:move.path[i], q, used:move.qUsed };
-        await tap(name, i < airSteps ? spread : 0);
-        lastInput = performance.now();
-      } else if (!(await softDrop(move.piece, rot, bx, by, q, move.qUsed))) {
+      if (name !== 'soft') { await tap(name); lastInput = performance.now(); }
+      else if (!(await softDrop(move.piece, rot, bx, by, q, move.qUsed))) {
         return false;  // Re-read the pose before committing to a landing.
-      }
-      if (showTurn && i === lastTurn && lastInput < spinDeadline + 45) {
-        // A key event can precede the rendered turn by several frames. Only
-        // linger once the new pose is visible, with at most 230 ms from Down.
-        const end = spinDeadline + 110, checkUntil = Math.min(end, lastInput + 40);
-        for (;;) {
-          if (!samePiece()) return false;
-          if (showsPiece(move.piece, rot, bx, by)) {
-            const visible = performance.now();
-            const wait = Math.min(100 + timingOffset(12), end - visible);
-            if (wait > 0) await sleep(wait);
-            trace('turnShown', { piece:move.piece, rot, bx, by, ms:Math.round(performance.now()-visible) });
-            break;
-          }
-          if (performance.now() >= checkUntil) break;
-          await sleep(8);
-        }
-        if (!samePiece()) return false;
       }
     }
     if (!state.on || window.__tbotId !== myId) return false;
     if (!naturalLock) {
-      // At low Humanness the old per-turn roll rarely survived the safety checks.
-      // Wait for a safe turn after each cooldown, without changing the planned move.
-      if (correctionDue && !(await reconsider(move, board, q, bot, spread))) return false;
       await tap('drop');
       return 'hard';
     }
     // Release Down at the landing pose and let the game's lock delay finish.
     // A line clear can advance the preview before we see the landed piece.
     const key = CFG.keys.soft;
-    let since = performance.now();
     fire('keydown', key);
     try {
-      const deadline = since + CFG.softWaitMs;
+      const deadline = performance.now() + CFG.softWaitMs;
       do {
-        await sleep(12, since);
-        since = performance.now();
+        await sleep(12);
         if (!state.on || window.__tbotId !== myId) return false;
         if (grabFrame() && geo && (showsPiece(move.piece, move.rot, move.bx, move.by) ||
             shiftedBy(q, readQueue(), 1 + move.qUsed))) break;
@@ -1498,7 +1318,7 @@
   // ---------------------------------------------------------------------------
   // Main loop
   // ---------------------------------------------------------------------------
-  const state = { on: false, running: false, recovering: false, noQueue: 0, placed: 0, lines: 0, tetrises: 0, burns: 0, resyncs: 0, syncFails: 0, mismatches: 0, garbageRows: 0, blind: 0, syncMiss: 0, hurry: false, slowSoft: 0, msPerRow: Infinity, chain: { b2b: -1, combo: -1 },
+  const state = { on: false, running: false, noQueue: 0, placed: 0, lines: 0, tetrises: 0, burns: 0, resyncs: 0, syncFails: 0, mismatches: 0, garbageRows: 0, blind: 0, syncMiss: 0, hurry: false, slowSoft: 0, msPerRow: Infinity, chain: { b2b: -1, combo: -1 },
     everWorked: false, cur: null, curPos: null, syncBoard: null, q: null, expected: null, lastMove: null, log: [], trace: [], msg: 'off' };
 
   // running averages (ms) of each phase of a turn: read, search, keys, wait for the queue
@@ -1529,13 +1349,12 @@
   async function waitShift(q, k, timeoutMs = CFG.shiftTimeoutMs) {
     let visibleMs = 0, hiddenMs = 0, last = performance.now();
     for (;;) {
-      if (!state.on || window.__tbotId !== myId) return null;
       let nq = null;
       if (grabFrame() && geo) nq = readQueue();
       if (shiftedBy(q, nq, k)) return nq;
       const now = performance.now(), dt = now - last; last = now;
       if (nq) visibleMs += dt; else hiddenMs += dt;
-      if (visibleMs > timeoutMs || hiddenMs > 350) return null;
+      if (visibleMs > timeoutMs || hiddenMs > 8000) return null;
       await sleep(8);
     }
   }
@@ -1567,56 +1386,11 @@
     trace('sync', { p: act.p, pos: state.curPos, hold: hs });
   }
 
-  function beginRecovery(reason, lateMs) {
-    if (!state.recovering) state.resyncs++;
-    trace('recover', { reason, lateMs });
-    resetTracking();
-    Object.assign(state, { recovering:true, cur:null, curPos:null, q:null, hold:undefined,
-      expected:null, syncBoard:null, blind:0, syncMiss:0, hurry:false, readFail:null, badRead:null });
-    status('recovering · reading board');
-  }
-
-  function recoverySample() {
-    if (!grabFrame() || !(geo = calibrate())) return null;
-    const q = readQueue();
-    if (!q) return null;
-    const hint = lastAirInput;
-    let act = detectActive();
-    if (!act && hint && hint.q.slice(hint.used).every((p, i) => p === q[i])) {
-      act = detectActive(hint.piece, hint.step);
-    }
-    if (!act) return null;
-    const pose = poseOf(act.p, act.cells), board = readBoard(act);
-    if (!pose || !board || !plausible(board)) return null;
-    return { q, act, pose, board, hold:readHoldState() };
-  }
-
-  // Ignore the old model entirely. Only gravity may move the piece between
-  // observations. A lock, hold, clear or garbage rise restarts confirmation.
-  async function recoverBoard() {
-    const a = recoverySample();
-    if (!a) return false;
-    await sleep(32);
-    if (!state.on || !state.recovering || window.__tbotId !== myId) return false;
-    const b = recoverySample();
-    if (!b || a.act.p !== b.act.p || a.hold !== b.hold || a.pose.rot !== b.pose.rot ||
-        a.pose.bx !== b.pose.bx || b.pose.by < a.pose.by || a.q.join('') !== b.q.join('') ||
-        a.board.floorStart !== b.board.floorStart || countDiff(a.board, b.board)) return false;
-    syncFromFrame(b.act, b.q);
-    state.expected = b.board;  // Both recovery frames already confirmed the stack.
-    state.recovering = false;
-    lastAirInput = null;
-    state.hurry = true;
-    trace('recovered', { p:b.act.p, pos:b.pose, queue:b.q.join(''), hold:b.hold });
-    status('board recovered');
-    return true;
-  }
-
   // Work out which piece is falling by looking at the screen. Never presses a
   // key blindly: a blind hold/drop is what used to wreck the stack.
   async function sync(hint) {
     const t0 = performance.now();
-    while (state.on && window.__tbotId === myId && performance.now() - t0 < 450) {
+    while (performance.now() - t0 < 2000) {
       if (grabFrame()) {
         const g = calibrate();
         if (g) {
@@ -1635,7 +1409,9 @@
       await sleep(15);
     }
     trace('syncfail');
-    if (state.on && window.__tbotId === myId) beginRecovery('piece lost');
+    // Twice in a row: the cached board position may be stale (window or
+    // layout changed), so search the whole canvas next time.
+    if (++state.syncMiss >= 2) { resetTracking(); state.syncMiss = 0; }
     return false;
   }
 
@@ -1654,192 +1430,178 @@
   async function loop() {
     if (state.running) return;
     state.running = true;
+    let resyncHint = null;
     try {
       while (state.on && window.__tbotId === myId) {
-        try {
-          await playUntilInterrupted();
-        } catch (e) {
-          if (!(e instanceof FrameStall)) throw e;
-          beginRecovery('timer stall', e.late);
+        // Pace before reading the next board, so the read and search use fresh
+        // state after the wait. Small slices let F8 stop a slow cap promptly.
+        while (state.on && CFG.maxPps > 0 && state.lastPlacedAt &&
+               performance.now() - state.lastPlacedAt < 1000 / CFG.maxPps) {
+          await sleep(Math.min(50, 1000 / CFG.maxPps - (performance.now() - state.lastPlacedAt)));
         }
+        if (!state.on || window.__tbotId !== myId) break;
+        if (handleRestartMenu()) { resyncHint = null; await sleep(250); continue; }
+        if (!grabFrame()) { status('no canvas'); await sleep(300); continue; }
+        if (!geo) {
+          geo = calibrate();
+          if (!geo) {
+            if (++state.noQueue >= 3) resetTracking();
+            status('no board found'); await sleep(300); continue;
+          }
+        }
+        if (!state.cur) {
+          if (!readQueue()) {
+            status('no queue (not in game?)'); geo = null;
+            // tracking may have locked onto the wrong thing (e.g. during a top-out
+            // animation): forget it and search the whole screen again
+            if (++state.noQueue >= 3) resetTracking();
+            await sleep(300); continue;
+          }
+          state.noQueue = 0;
+          if (await sync(resyncHint)) resyncHint = null;
+          else { status('waiting for a piece'); await sleep(100); }
+          continue;
+        }
+
+        // Never stall here: gravity keeps running. Read the frame in which the new
+        // piece just spawned (it's still above the board), then play from the model.
+        let board;
+        const tA = performance.now();
+        const seen = readNow();
+        if (!state.expected) {
+          // first read after a sync: the falling piece may already be inside the board
+          // This usually follows a line clear, whose particles can paint
+          // short-lived blocks. Keep only a board that holds still.
+          board = null;
+          // readNow() leaves out the falling piece the same way on every read.
+          for (let i = 0; i < 12 && !board; i++) {
+            if (i) {
+              await sleep(25);
+              if (!state.on || window.__tbotId !== myId) break;
+              if (restartButton()) break;
+              if (!grabFrame()) continue;
+            }
+            const b = readNow();
+            if (b) board = await confirmedRead(b);
+          }
+          if (!state.on || window.__tbotId !== myId) break;
+          if (!board) {
+            state.cur = null;
+            if (handleRestartMenu()) continue;
+            trace('busy', { why: state.readFail, bad: state.badRead });
+            resetTracking();
+            status('looking for the board again');
+            continue;
+          }
+        } else {
+          board = state.expected;
+          if (!seen) {
+            // playing blind lets the model drift from the real stack (that is how
+            // the centre towers happened): after 2 blind turns, insist on a read
+            if (++state.blind >= 2) {
+              const b = await readStableBoard(8);
+              const b2 = b && await confirmedRead(b);
+              if (b2) {
+                state.blind = 0;
+                if (countDiff(b2, board)) { state.mismatches++; trace('adoptBlind', { diff: countDiff(b2, board) }); board = b2; }
+              } else {
+                // Incoming garbage can change the stack while we cannot see
+                // it. Never keep playing from an unverified model indefinitely.
+                trace('blind', { k: state.blind, why: state.readFail });
+                state.resyncs++; state.cur = null; state.expected = null;
+                status('screen unreadable, resyncing');
+                await sleep(100);
+                continue;
+              }
+            }
+          } else state.blind = 0;
+          if (seen && countDiff(seen, board)) {
+            // a real disagreement (misdrop, eaten key) is stable; a phantom is not
+            const diff = countDiff(seen, board);
+            const sure = await confirmedRead(seen);
+            if (sure) {
+              const rising = garbageRise(board, seen);
+              if (rising) state.garbageRows += rising; else state.mismatches++;
+              const f = b => b.map(r => r.map(v => v ? '#' : '.').join(''));
+              state.log.push({ n: state.placed, diff, rising, last: state.lastMove, read: f(seen), exp: f(board) });
+              if (state.log.length > 20) state.log.shift();
+              trace(rising ? 'garbage' : 'adopt', { diff, rows: rising });
+              board = seen;
+            } else {
+              // The board may be moving because an attack arrived. Do not
+              // execute a move planned against the old stack in that case.
+              resyncHint = { piece: state.cur, queue: state.q };
+              state.resyncs++; state.cur = null; state.expected = null;
+              trace('unstableBoard', { diff });
+              continue;
+            }
+          }
+        }
+        if (frame && geo) {
+          // The queue determines the active piece. A disconnected four-cell
+          // group in a high stack can otherwise be mistaken for a new piece.
+          const act = detectActive(state.cur);
+          // A speed cap or a confirmation read gives gravity time to move the
+          // piece. Plan from its observed position, not the spawn position.
+          if (act && act.p === state.cur) state.curPos = poseOf(act.p, act.cells);
+        }
+        if (state.hold === undefined) { const h = holdFromState(readHoldState()); if (h !== undefined) state.hold = h; }  // learn hold after sync
+        const holdKnown = state.hold !== undefined;
+        const q = state.q;
+        const tB = performance.now();
+        const pressure = readGarbagePressure();
+        const bot = CFG.botPercent;
+        const move = planner.choose(board, state.cur, holdKnown ? state.hold : null, q, holdKnown, state.curPos, bot, pressure, state.chain);
+        const tC = performance.now();
+        if (!move) { status('no move'); state.cur = null; await sleep(300); continue; }
+
+        if (!state.on || window.__tbotId !== myId) break;
+        // Second guesses and slow locks come with the skill level.
+        const level = skill(bot);
+        const trial = !state.hurry && Math.random() < level.thinkRate && !move.lines && !move.spin && move.score !== CFG.w.perfectClear
+          ? trialRoute(board, move, move.useHold ? null : state.curPos, pressure) : null;
+        const natural = useNaturalLock(level.hardShare);
+        const drop = await perform(move, q, natural, trial, state.lastPlacedAt || tA, bot);
+        if (drop === 'replan') continue;
+        if (!drop) { state.cur = null; state.expected = null; continue; }
+        const tD = performance.now();
+        state.curPos = null;
+
+        // queue advances by 1 per placed piece, +1 if hold pulled from the queue
+        const k = 1 + move.qUsed;
+        const nq = await waitShift(q, k);
+        if (!nq) {
+          state.resyncs++; state.cur = null;
+          trace('noshift', { q: q.join(''), k, read: readQueue() && readQueue().join('') });
+          if (!state.everWorked && ++state.syncFails >= 3) {
+            // never once got a reaction: almost always custom controls
+            state.on = false;
+            status('the game is not reacting to the bot\'s keys. Press F9 to set your TETR.IO controls');
+            break;
+          }
+          status('lost sync, resyncing');
+          continue;
+        }
+        state.lastPlacedAt = performance.now(); state.hurry = false;
+        planner.locked(bot, move.holeGain);
+        state.dropCounts[drop]++;
+        const sent = attackFor(move.lines, move.spin, move.lines > 0 && move.board.every(row => row.every(v => !v)), state.chain.b2b, state.chain.combo);
+        state.chain = { b2b: sent[1], combo: sent[2] };
+        state.placed++; state.lines += move.lines; if (move.lines === 4) state.tetrises++; else if (move.lines) state.burns++;
+        state.expected = move.board;
+        if (move.useHold) state.hold = move.holdAfter;
+        state.lastMove = { piece: move.piece, rot: move.rot, bx: move.bx, hold: move.useHold, lines: move.lines, drop };
+        state.syncFails = 0; state.everWorked = true;
+        perf(tA, tB, tC, tD, performance.now());
+        state.cur = q[k - 1];
+        state.q = nq;
+        status(`${state.placed} pcs · ${state.tetrises} quads · ${state.burns} non-quad clears · ${state.resyncs} resyncs${pressure ? ' · incoming garbage' : ''}${CFG.tucks ? '' : ' · tucks OFF: set SDF to max'}`);
       }
     } catch (e) {
       console.error('[bot]', e); status('error: ' + e.message); state.on = false;
     } finally {
       state.running = false;
       if (!state.on && state.syncFails < 3) status('off');
-    }
-  }
-
-  async function playUntilInterrupted() {
-    let resyncHint = null;
-    while (state.on && window.__tbotId === myId) {
-      // Pace before reading the next board, so the read and search use fresh
-      // state after the wait. Small slices let F8 stop a slow cap promptly.
-      while (state.on && CFG.maxPps > 0 && state.lastPlacedAt &&
-             performance.now() - state.lastPlacedAt < 1000 / CFG.maxPps) {
-        await sleep(Math.min(50, 1000 / CFG.maxPps - (performance.now() - state.lastPlacedAt)));
-      }
-      if (!state.on || window.__tbotId !== myId) break;
-      if (handleRestartMenu()) { resyncHint = null; await sleep(250); continue; }
-      if (state.recovering) {
-        resyncHint = null;
-        if (!await recoverBoard()) {
-          if (!state.on || window.__tbotId !== myId) break;
-          resetTracking();
-          await sleep(65);
-          continue;
-        }
-      }
-      if (!grabFrame()) { status('no canvas'); await sleep(300); continue; }
-      if (!geo) {
-        geo = calibrate();
-        if (!geo) {
-          if (++state.noQueue >= 3) resetTracking();
-          status('no board found'); await sleep(300); continue;
-        }
-      }
-      if (!state.cur) {
-        if (!readQueue()) {
-          status('no queue (not in game?)'); geo = null;
-          // tracking may have locked onto the wrong thing (e.g. during a top-out
-          // animation): forget it and search the whole screen again
-          if (++state.noQueue >= 3) resetTracking();
-          await sleep(300); continue;
-        }
-        state.noQueue = 0;
-        if (await sync(resyncHint)) resyncHint = null;
-        else if (!state.recovering) { status('waiting for a piece'); await sleep(100); }
-        continue;
-      }
-
-      // Never stall here: gravity keeps running. Read the frame in which the new
-      // piece just spawned (it's still above the board), then play from the model.
-      let board;
-      const tA = performance.now();
-      const seen = readNow();
-      if (!state.expected) {
-        // first read after a sync: the falling piece may already be inside the board
-        // This usually follows a line clear, whose particles can paint
-        // short-lived blocks. Keep only a board that holds still.
-        board = null;
-        // readNow() leaves out the falling piece the same way on every read.
-        for (let i = 0; i < 12 && !board; i++) {
-          if (i) {
-            await sleep(25);
-            if (!state.on || window.__tbotId !== myId) break;
-            if (restartButton()) break;
-            if (!grabFrame()) continue;
-          }
-          const b = readNow();
-          if (b) board = await confirmedRead(b);
-        }
-        if (!state.on || window.__tbotId !== myId) break;
-        if (!board) {
-          state.cur = null;
-          if (handleRestartMenu()) continue;
-          trace('busy', { why: state.readFail, bad: state.badRead });
-          beginRecovery('unstable read');
-          continue;
-        }
-      } else {
-        board = state.expected;
-        if (!seen) {
-          beginRecovery('lost board');
-          continue;
-        }
-        if (countDiff(seen, board)) {
-          // a real disagreement (misdrop, eaten key) is stable; a phantom is not
-          const diff = countDiff(seen, board);
-          const sure = await confirmedRead(seen);
-          if (sure) {
-            const rising = garbageRise(board, seen);
-            if (rising) state.garbageRows += rising; else state.mismatches++;
-            const f = b => b.map(r => r.map(v => v ? '#' : '.').join(''));
-            state.log.push({ n: state.placed, diff, rising, last: state.lastMove, read: f(seen), exp: f(board) });
-            if (state.log.length > 20) state.log.shift();
-            trace(rising ? 'garbage' : 'adopt', { diff, rows: rising });
-            board = seen;
-          } else {
-            // The board may be moving because an attack arrived. Do not
-            // execute a move planned against the old stack in that case.
-            resyncHint = { piece: state.cur, queue: state.q };
-            state.resyncs++; state.cur = null; state.expected = null;
-            trace('unstableBoard', { diff });
-            continue;
-          }
-        }
-      }
-      if (readQueue()?.join('') !== state.q.join('')) {
-        beginRecovery('preview changed');
-        continue;
-      }
-      if (frame && geo) {
-        // The queue determines the active piece. A disconnected four-cell
-        // group in a high stack can otherwise be mistaken for a new piece.
-        const act = detectActive(state.cur);
-        // A speed cap or a confirmation read gives gravity time to move the
-        // piece. Plan from its observed position, not the spawn position.
-        if (act && act.p === state.cur) state.curPos = poseOf(act.p, act.cells);
-      }
-      if (state.hold === undefined) { const h = holdFromState(readHoldState()); if (h !== undefined) state.hold = h; }  // learn hold after sync
-      const holdKnown = state.hold !== undefined;
-      const q = state.q;
-      const tB = performance.now();
-      const pressure = readGarbagePressure();
-      const bot = CFG.botPercent;
-      const move = planner.choose(board, state.cur, holdKnown ? state.hold : null, q, holdKnown, state.curPos, bot, pressure, state.chain);
-      const tC = performance.now();
-      // An unusually slow search can outlive the pose it planned against.
-      if (tC - tB >= stallMs && !state.hurry) {
-        beginRecovery('slow search', Math.round(tC - tB));
-        continue;
-      }
-      if (!move) { status('no move'); state.cur = null; await sleep(300); continue; }
-
-      if (!state.on || window.__tbotId !== myId) break;
-      // Second guesses and slow locks come with the skill level.
-      const level = skill(bot);
-      const natural = useNaturalLock(level.hardShare);
-      const drop = await perform(move, q, natural, pressure, state.lastPlacedAt || tA, bot, board);
-      if (drop === 'replan') continue;
-      if (!drop) {
-        if (state.on && window.__tbotId === myId) beginRecovery('interrupted move');
-        continue;
-      }
-      const tD = performance.now();
-      state.curPos = null;
-
-      // queue advances by 1 per placed piece, +1 if hold pulled from the queue
-      const k = 1 + move.qUsed;
-      const nq = await waitShift(q, k);
-      if (!nq) {
-        if (!state.on || window.__tbotId !== myId) break;
-        trace('noshift', { q: q.join(''), k, read: readQueue() && readQueue().join('') });
-        if (!state.everWorked && ++state.syncFails >= 3) {
-          // never once got a reaction: almost always custom controls
-          state.on = false;
-          status('the game is not reacting to the bot\'s keys. Press F9 to set your TETR.IO controls');
-          break;
-        }
-        beginRecovery('missing preview shift');
-        continue;
-      }
-      lastAirInput = null;
-      state.lastPlacedAt = performance.now(); state.hurry = false;
-      planner.locked(bot, move.holeGain);
-      state.dropCounts[drop]++;
-      const sent = attackFor(move.lines, move.spin, move.lines > 0 && move.board.every(row => row.every(v => !v)), state.chain.b2b, state.chain.combo);
-      state.chain = { b2b: sent[1], combo: sent[2] };
-      state.placed++; state.lines += move.lines; if (move.lines === 4) state.tetrises++; else if (move.lines) state.burns++;
-      state.expected = move.board;
-      if (move.useHold) state.hold = move.holdAfter;
-      state.lastMove = { piece: move.piece, rot: move.rot, bx: move.bx, hold: move.useHold, lines: move.lines, drop };
-      state.syncFails = 0; state.everWorked = true;
-      perf(tA, tB, tC, tD, performance.now());
-      state.cur = q[k - 1];
-      state.q = nq;
-      status(`${state.placed} pcs · ${state.tetrises} quads · ${state.burns} non-quad clears · ${state.resyncs} resyncs${pressure ? ' · incoming garbage' : ''}${CFG.tucks ? '' : ' · tucks OFF: set SDF to max'}`);
     }
   }
 
@@ -1868,9 +1630,8 @@
   // (no board found, flash/level-up screen, or a mid-bounce offset read).
   function readNow() {
     if (!frame) return null;
-    state.readFail = null; state.badRead = null;
     const g = calibrate();   // the board shakes/bounces after drops and clears
-    if (!g) { state.readFail = 'frame'; return null; }
+    if (!g) return null;
     geo = g;
     const queue = readQueue();
     if (!queue) { state.readFail = 'queue'; return null; }
@@ -1886,6 +1647,18 @@
     }
     if (!plausible(b)) { state.readFail = 'implausible'; state.badRead = { why: 'implausible', rows: b.map(r => r.join('')), act: act && act.cells, geo: { ...geo } }; return null; }
     return b;
+  }
+
+  // Board read from a frame where the queue is readable (skips flashes / level-up screens).
+  async function readStableBoard(tries = 40) {
+    for (let i = 0; i < tries; i++) {
+      if (grabFrame()) {
+        const b = readNow();
+        if (b) return b;
+      }
+      await sleep(25);
+    }
+    return null;
   }
 
   // Line clears only ever leave empty rows at the top, so an empty row under a
@@ -1929,7 +1702,7 @@
     let edge = 0, red = 0;
     for (let r = 0; r < H; r++) {
       const y = y0 + (r + 0.5) * C;
-      if (geo.wideMeter ? isAmber(x0 - 1.1 * C, y) : isWhite(x0 - 0.8 * C, y)) edge++;
+      if (isWhite(x0 - 0.8 * C, y)) edge++;
       const [R, G, B] = px(x0 - 0.4 * C, y);
       if (R > 120 && R > 2 * G && R > 2 * B) red++;
     }
@@ -2012,7 +1785,7 @@
     if (now >= clickAfter) {
       resetTracking();
       Object.assign(state, { cur:null, curPos:null, syncBoard:null, expected:null, q:null, hold:null,
-        recovering:false, blind:0, syncMiss:0, syncFails:0, hurry:false, lastPlacedAt:0, msPerRow:Infinity,
+        blind:0, syncMiss:0, syncFails:0, hurry:false, lastPlacedAt:0, msPerRow:Infinity,
         chain:{ b2b:-1, combo:-1 } });
       trace(action.mode === '1v1' ? 'leagueClick' : 'quickPlayClick', { action: action.label });
       clickAfter = action.mode === '1v1' ? Infinity : now + restartDelayMs();
@@ -2164,8 +1937,6 @@
   function toggle() {
     if (setup) return;
     state.on = !state.on;
-    state.recovering = false;
-    lastAirInput = null;
     if (!state.on) stopAutoRestart();
     // Retry tucks on each start: SDF may have been raised since they were turned off.
     if (state.on) { resetTracking(); state.lastPlacedAt = 0; CFG.tucks = true; }

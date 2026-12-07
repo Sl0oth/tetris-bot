@@ -1,6 +1,10 @@
-# TETR.IO Bot
+# TETR.IO Bot · Fast 1.9.13
 
-Install [tetris-bot.user.js](./tetris-bot.user.js) in Tampermonkey to play Zen. The bot reads the board from the game canvas and sends key presses. It runs entirely in the tab. You only need the one script.
+This branch preserves the original [1.9.13 userscript](./tetris-bot.user.js) from before the extra pauses, slower rotations and occasional corrections. It still has the Humanness and Speed sliders.
+
+For the newer input timing, expanded board detection and automatic recovery after lag, use [main](https://github.com/Sl0oth/tetris-bot/tree/main).
+
+**Switching versions?** Disable **TETR.IO Bot** in Tampermonkey first. The fast version appears as **TETR.IO Zen and Private Room Bot**. Keep only one enabled and reload the game after switching.
 
 ## Install
 
@@ -8,8 +12,6 @@ Install [tetris-bot.user.js](./tetris-bot.user.js) in Tampermonkey to play Zen. 
 2. Open **Tampermonkey → Dashboard → Settings**. Set **Config mode** to **Advanced**, choose **UserScripts API Dynamic** under **Content Script API**, then save. This lets the script start before the game creates its canvas.
 3. Open [tetris-bot.user.js](./tetris-bot.user.js) and click **Download raw file**. In **Dashboard → Utilities → Import from file**, select the downloaded file and click **Install**.
 4. Reload [TETR.IO](https://tetr.io), open **Zen** and press **F8** to start. Press **F8** again to stop.
-
-Upgrading from 1.9.18 or earlier? Disable the old **TETR.IO Zen and Private Room Bot** entry first. The script was renamed in 1.9.19. Keep only one copy enabled.
 
 ## Controls
 
