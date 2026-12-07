@@ -1,4 +1,4 @@
-# TETR.IO Bot · Fast 1.9.13.2
+# TETR.IO Bot · Fast 1.9.13.3
 
 The [fast userscript](./tetris-bot.user.js) adds adjustable percentages and the hard-drop fix to [the original 1.9.13](https://github.com/Sl0oth/tetris-bot/blob/e9d7c725df623268187e942b4f9e2dbd6af33f2c/tetris-bot.user.js). It keeps the earlier input timing and skips the later pauses and corrections.
 
@@ -29,7 +29,7 @@ The browser remembers your keys and slider settings. For Zen, leave both auto-re
 
 Open **Settings** to adjust three percentages from 0 to 100. Each slider overrides Humanness independently. Choose **Auto** beside a slider to restore the original behavior. Your browser saves the settings.
 
-- **Hard drop** sets the chance of finishing a placement with a hard drop. At 0%, the piece settles using the game’s lock delay.
+- **Hard drop** sets the chance of finishing a placement with a hard drop. At 100%, the bot drops as soon as the piece is lined up at any Humanness. Movement and the Speed cap still apply. At 0%, the piece settles using the game’s lock delay.
 - **T-spin** sets the chance of taking a reachable line-clearing T-spin, including one available through Hold. At 0%, the bot avoids spins whenever another legal move exists.
 - **Mistake** sets the chance of deliberately covering one empty cell on a low stack with no incoming garbage. A selected T-spin takes priority. At 0%, the bot skips intentional mistakes. Ordinary planning errors can still happen.
 

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         TETR.IO Zen and Private Room Bot
 // @namespace    tetris-bot
-// @version      1.9.13.2
+// @version      1.9.13.3
 // @description  Plays TETR.IO Zen and private rooms using on-screen board reads. The Humanness slider adjusts move timing and strategy, and a separate speed cap limits pieces per second.
 // @match        https://tetr.io/*
 // @run-at       document-start
@@ -1249,6 +1249,8 @@
     const start = performance.now(), air = move.path.findIndex(([key]) => key === 'soft');
     const nAir = air < 0 ? move.path.length : air, firstY = move.path.length ? move.path[0][3] : move.by;
     const level = skill(bot);
+    // Read the live slider, including changes after the lock choice was rolled.
+    const forceDrop = () => CFG.rates.hardDrop === 100;
     const gravityLimit = state.msPerRow * Math.max(1, (move.by - firstY) / 2) / Math.max(1, nAir);
     const stepMs = () => Math.min(level.stepMs * (0.95 + Math.random() * 0.10), gravityLimit);
     const turnMs = level.moveMs * (0.96 + Math.random() * 0.08);
@@ -1268,18 +1270,25 @@
     let lastInput = performance.now();
     for (let i = 0; i <= move.path.length; i++) {
       if (bot < 100 && i <= airSteps && !state.hurry) {
-        // At 0–10% keep normal input spacing and the preview check, but
-        // don't hover over the target while gravity can lock the piece.
-        const promptDrop = level.human <= 10 && !naturalLock && i === airSteps;
+        // Auto keeps the short gap at low Humanness. A manual 100% skips
+        // even that gap once aligned, without skipping the preview check.
+        const promptDrop = i === airSteps && (forceDrop() || (level.human <= 10 && !naturalLock));
         const nextInput = lastInput + stepMs();
         const deadline = i < airSteps || promptDrop ? nextInput : Math.max(turnStart + turnMs, nextInput);
         while (performance.now() < deadline && state.cur && state.on && window.__tbotId === myId && bot === CFG.botPercent) {
+          if (i === airSteps && forceDrop()) break;
           await sleep(Math.min(40, deadline - performance.now()));
         }
         // Gravity can lock a piece during a pause. Re-read before sending
         // the next input, including the extra preview shift from an empty hold.
         if (!state.cur || bot !== CFG.botPercent || !grabFrame()) return false;
-        const preview = readQueue();
+        let preview = readQueue();
+        // A straight drop after an empty Hold can beat the first rendered preview.
+        if (forceDrop() && i === 0 && move.qUsed && !shiftedBy(q, preview, move.qUsed)) {
+          await sleep(24);
+          if (!state.on || window.__tbotId !== myId || bot !== CFG.botPercent || !grabFrame()) return false;
+          preview = readQueue();
+        }
         if (!shiftedBy(q, preview, move.qUsed)) return false;
         // Gravity pulled the piece below where the inputs expect it: like a
         // player, stop pausing and replan from where it really is, before it
@@ -1306,7 +1315,8 @@
       }
     }
     if (!state.on || window.__tbotId !== myId) return false;
-    if (!naturalLock) {
+    if (forceDrop() || (!naturalLock && CFG.rates.hardDrop !== 0)) {
+      if (forceDrop() && air >= 0 && (!grabFrame() || !geo || !shiftedBy(q, readQueue(), move.qUsed))) return false;
       await tap('drop');
       return 'hard';
     }
@@ -1319,11 +1329,19 @@
       do {
         await sleep(12);
         if (!state.on || window.__tbotId !== myId) return false;
+        if (forceDrop()) break;
         if (grabFrame() && geo && (showsPiece(move.piece, move.rot, move.bx, move.by) ||
             shiftedBy(q, readQueue(), 1 + move.qUsed))) break;
       } while (performance.now() < deadline);
     } finally {
       fire('keyup', key);
+    }
+    // If the slider changed during Down, release it first. Never send
+    // Space to a newly spawned piece or an unreadable board.
+    if (forceDrop() && state.on && bot === CFG.botPercent && window.__tbotId === myId &&
+        grabFrame() && geo && shiftedBy(q, readQueue(), move.qUsed)) {
+      await tap('drop');
+      return 'hard';
     }
     return 'soft';
   }
@@ -1818,7 +1836,7 @@
   }
   function addRateControls(settings) {
     for (const [key, name, hint] of [
-      ['hardDrop', 'Hard drop', 'Chance to finish with a hard drop instead of waiting for lock.'],
+      ['hardDrop', 'Hard drop', 'At 100%, hard drop as soon as the piece is lined up, at any Humanness.'],
       ['tSpin', 'T-spin', 'Chance to take an available line-clearing T-spin, including Hold.'],
       ['mistake', 'Mistake', 'Chance to leave one extra hole on a low stack without incoming garbage.']
     ]) {
