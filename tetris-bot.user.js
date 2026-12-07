@@ -1,8 +1,8 @@
 // ==UserScript==
-// @name         TETR.IO Zen and Private Room Bot
+// @name         TETR.IO Bot
 // @namespace    tetris-bot
-// @version      1.9.18
-// @description  Plays TETR.IO Zen and private rooms using on-screen board reads. The Humanness slider adjusts move timing and strategy, and a separate speed cap limits pieces per second.
+// @version      1.9.19
+// @description  Reads the TETR.IO board and plays using simulated key presses. The Humanness slider adjusts move timing and strategy, and a separate speed cap limits pieces per second.
 // @match        https://tetr.io/*
 // @run-at       document-start
 // @grant        none
@@ -164,7 +164,7 @@
     state.noQueue = 0;
   }
   const cellOk = g => !trustedCell || Math.abs(g.cell - trustedCell) / trustedCell < 0.03;
-  // From either seat of a standard duel, our board is on the left. Solo
+  // On split boards the player is on the left. Solo
   // and Quick Play center it. Allow a cell of shake around the midpoint.
   // This check runs on full frames, before an opponent can become baseGeo.
   const onPlayerSide = (left, cell) => left + W * cell / 2 <= frame.width / 2 + cell;
@@ -367,7 +367,7 @@
     const { x0, y0, cell: C } = geo;
     const cx = x0 - 2.65 * C, cy = y0 + 2.31 * C;
     let grey = 0;
-    // In a duel, the gray incoming meter borders the hold box. Only the
+    // The gray incoming meter can border the hold box. Only the
     // interior can tell us that a gray held piece is actually present.
     for (let y = cy - 0.9 * C; y < cy + 0.9 * C; y += 2)
       for (let x = cx - 1.25 * C; x < cx + 1.25 * C; x += 2) {

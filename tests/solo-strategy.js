@@ -43,7 +43,9 @@ function measure(bot) {
       const gain = countHoles(p.board) - before;
       assert.equal(move.holeGain, gain);
       planner.locked(bot, gain);
-      added += Math.max(0, gain);
+      // A T-spin slot's stem is a covered cell until the T fills it: when a
+      // full T-spin removes holes, they weren't mistakes.
+      added += Math.max(0, gain) + (move.spin === 2 ? Math.min(0, gain) : 0);
       clears[move.lines]++;
     }
   }
@@ -57,7 +59,7 @@ function measure(bot) {
 const low = measure(0), mid = measure(50), near = measure(89);
 assert.ok(low > mid && mid > near);
 assert.ok(800 / mid >= 16 && 800 / mid <= 40, 'Midpoint hole frequency');
-const p = newPlayer('Solo', 123), planner = createPlanner();
+const p = newPlayer('Solo', 123), planner = createPlanner(() => 0.5);
 // Even a mixed-mode planner with a deliberate mistake due must immediately
 // use the strongest move when the slider is dragged down to 0% human.
 for (let n = 0; n < 20; n++) planner.locked(0, 0);
@@ -71,3 +73,13 @@ const finish = planner.choose(p.board, 'I', null, [], false, null, 90);
 assert.ok(finish.board.every(row => row.every(cell => !cell)));
 const instant = planner.choose(p.board, 'I', null, [], false, null, 100);
 assert.ok(instant.board.every(row => row.every(cell => !cell)));
+
+// A near-tie can vary on an empty board. Incoming garbage and Instant use the best move.
+const opening = newPlayer('variation', 1);
+const openingArgs = [opening.board, opening.cur, opening.hold, opening.queue, true, null];
+const rollLow = createPlanner(() => 0), rollHigh = createPlanner(() => 0.99);
+const alternate = rollLow.choose(...openingArgs, 95), usual = rollHigh.choose(...openingArgs, 95);
+assert.ok(alternate.alternate && usual.score - alternate.score <= 8);
+assert.ok(alternate.holeGain <= usual.holeGain);
+assert.deepEqual(rollLow.choose(...openingArgs, 95, 1), rollHigh.choose(...openingArgs, 95, 1));
+assert.deepEqual(rollLow.choose(...openingArgs, 100), rollHigh.choose(...openingArgs, 100));
